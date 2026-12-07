@@ -18,11 +18,53 @@
   "build": {
     "appId": "com.folio.pdftool",
     "productName": "Folio",
-    "files": ["main.js", "preload.js", "app/**/*"],
-    "fileAssociations": [{ "ext": "pdf", "name": "PDF Document", "role": "Editor", "mimeType": "application/pdf" }],
-    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }] },
-    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true },
-    "mac": { "target": [{ "target": "dmg", "arch": ["arm64", "x64"] }], "category": "public.app-category.productivity", "identity": "-" },
-    "publish": [{ "provider": "github", "releaseType": "release" }]
+    "files": [
+      "main.js",
+      "preload.js",
+      "app/**/*"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "pdf",
+        "name": "PDF Document",
+        "role": "Editor",
+        "mimeType": "application/pdf"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity",
+      "identity": "-"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "releaseType": "release"
+      }
+    ],
+    "artifactName": "Folio-${version}-${os}-${arch}.${ext}"
   }
 }
