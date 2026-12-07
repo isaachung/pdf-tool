@@ -39,17 +39,7 @@ npm start
 
 ## Release
 
-Pushing a tag that starts with `v` builds the Windows and Mac installers on GitHub Actions and attaches them to a release.
-
-```bash
-git tag v1.0.1
-```
-
-```bash
-git push origin v1.0.1
-```
-
-Bump `version` in `package.json` to match the tag first.
+Bump `version` in `package.json` and push to `main`. GitHub Actions creates release `v<version>` and attaches the Windows and Mac installers. Pushes that leave the version unchanged publish nothing.
 
 ## Built with
 

@@ -1,12 +1,36 @@
-name: Build installers
+name: Build and release
+# A push to main with a version in package.json that has no release yet
+# creates release v<version> and attaches the Windows and Mac installers.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v$(node -p "require('./package.json').version")"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "Release $TAG already exists. Nothing to publish."
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "Folio $TAG" --generate-notes
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
   build:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -19,17 +43,15 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - name: Build and attach to the release
-        if: startsWith(github.ref, 'refs/tags/')
-        run: npx electron-builder --publish always
+      - run: npx electron-builder --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Attach installers to the release
+        if: needs.prepare.outputs.release == 'true'
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - name: Build only
-        if: "!startsWith(github.ref, 'refs/tags/')"
-        run: npx electron-builder --publish never
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: gh release upload "${{ needs.prepare.outputs.tag }}" dist/*.exe dist/*.dmg --clobber || gh release upload "${{ needs.prepare.outputs.tag }}" $(ls dist/*.exe dist/*.dmg 2>/dev/null) --clobber
       - uses: actions/upload-artifact@v4
         with:
           name: folio-${{ matrix.os }}
