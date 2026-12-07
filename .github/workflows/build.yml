@@ -22,7 +22,7 @@ jobs:
           TAG="v$(node -p "require('./package.json').version")"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "Folio $TAG" --generate-notes
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "Parch $TAG" --generate-notes
             echo "release=true" >> "$GITHUB_OUTPUT"
           elif [ "$(gh release view "$TAG" --json assets --jq '.assets | length')" = "0" ]; then
             echo "release=true" >> "$GITHUB_OUTPUT"
@@ -56,12 +56,12 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           ls dist
-          for f in dist/*.exe dist/*.dmg; do
+          for f in dist/*.exe dist/*.dmg dist/*.blockmap dist/latest*.yml; do
             if [ -f "$f" ]; then gh release upload "$TAG" "$f" --clobber; fi
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: folio-${{ matrix.os }}
+          name: parch-${{ matrix.os }}
           path: |
             dist/*.exe
             dist/*.dmg

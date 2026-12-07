@@ -1,4 +1,4 @@
-/* Folio core: helpers, tools, home and generic tool page. */
+/* Parch core: helpers, tools, home and generic tool page. */
 'use strict';
 const F = window.F = {};
 const { PDFDocument, StandardFonts, rgb, degrees, PDFName, PDFNumber, PDFRawStream } = PDFLib;
@@ -82,7 +82,7 @@ function pick({ accept, multiple }) {
     p.onchange = async () => res(await readFiles(p.files)); p.click();
   });
 }
-const desk = window.folioDesktop || null;
+const desk = window.parchDesktop || null;
 let dl = null;
 try { window.claude?.use?.('downloads').then(d => { dl = d; }, () => {}); } catch (e) {}
 async function saveFile(name, data) {
@@ -96,7 +96,7 @@ async function saveFile(name, data) {
     try { await dl.save({ filename: name, data: blob }); toast('Saved ' + name); }
     catch (e) {
       if (e && e.code === 'declined') return;
-      toast(e && e.code === 'rate_limited' ? 'One download at a time. Try again in a moment.' : 'This view cannot save files. Open Folio in a browser tab.');
+      toast(e && e.code === 'rate_limited' ? 'One download at a time. Try again in a moment.' : 'This view cannot save files. Open Parch in a browser tab.');
     }
     return;
   }
@@ -173,6 +173,7 @@ async function layoutPages(src, idx, { paper, mode }) {
   for (const i of idx) {
     const p = src.getPage(i), g = geom(p), b = p.getCropBox();
     let [W, H] = paper || [g.W, g.H]; if ((g.W > g.H) !== (W > H)) [W, H] = [H, W];
+    if (!p.node.Contents()) { out.addPage([W, H]); continue; } /* blank page */
     let emb; try { emb = await out.embedPage(p, { left: b.x, bottom: b.y, right: b.x + b.width, top: b.y + b.height }); } catch (e) { out.addPage([W, H]); continue; }
     const put = (pg, X0, Y0, s) => { const w = b.width * s, hh = b.height * s, o = g.R === 0 ? [X0, Y0] : g.R === 90 ? [X0, Y0 + w] : g.R === 180 ? [X0 + w, Y0 + hh] : [X0 + hh, Y0]; pg.drawPage(emb, { x: o[0], y: o[1], xScale: s, yScale: s, rotate: degrees(-g.R) }); };
     if (mode === 'tile') { const cols = Math.ceil(g.W / W - .01), rows = Math.ceil(g.H / H - .01); for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) put(out.addPage([W, H]), -c * W, H + r * H - g.H, 1); }
@@ -577,7 +578,7 @@ function route() {
   const t = tool(location.hash.slice(1));
   $('.search').style.display = t ? 'none' : '';
   if (!t) return home(v);
-  document.title = t.name + ' · Folio';
+  document.title = t.name + ' · Parch';
   const files = F.carry.filter(f => accepts(t, f)); F.carry = [];
   if (t.view) cleanup = F.views[t.view](v, t, t.multiple ? files : files.slice(0, 1));
   else toolPage(v, t, t.multiple ? files : files.slice(0, 1));
@@ -598,34 +599,17 @@ window.addEventListener('drop', async e => {
   if (!e.dataTransfer || !e.dataTransfer.files.length) return; e.preventDefault();
   const files = await readFiles(e.dataTransfer.files); (F.onDrop || defaultDrop)(files);
 });
-function defaultDrop(files) { F.carry = files.filter(f => isPdf(f) || isImg(f)); if (!F.carry.length) return toast('Folio works with PDF and image files.'); go(''); }
+function defaultDrop(files) { F.carry = files.filter(f => isPdf(f) || isImg(f)); if (!F.carry.length) return toast('Parch works with PDF and image files.'); go(''); }
 
 /* ---------- home ---------- */
-async function samplePdf() {
-  const d = await PDFDocument.create(), bold = await d.embedFont(StandardFonts.HelveticaBold), reg = await d.embedFont(StandardFonts.Helvetica);
-  const body = ['This three-page sample exists so you can try every tool without', 'hunting for a file. Merge it, split it, stamp it, sign it.', '', 'Nothing here is uploaded. Folio does its work inside this browser tab.'];
-  ['Quarterly Site Report', 'Scope and Schedule', 'Sign-off'].forEach((title, i) => {
-    const p = d.addPage([612, 792]);
-    p.drawRectangle({ x: 0, y: 742, width: 612, height: 50, color: rgb(.09, .09, .11) });
-    p.drawText('FOLIO SAMPLE', { x: 54, y: 761, size: 10, font: bold, color: rgb(1, 1, 1) });
-    p.drawText(title, { x: 54, y: 660, size: 30, font: bold, color: rgb(.09, .09, .11) });
-    body.forEach((l, k) => p.drawText(l, { x: 54, y: 620 - k * 18, size: 12, font: reg, color: rgb(.3, .3, .33) }));
-    if (i === 1) [['Demolition', 120], ['Grading', 210], ['Hardscape', 330], ['Planting', 260]].forEach(([l, w], k) => { p.drawText(l, { x: 54, y: 470 - k * 34, size: 11, font: reg }); p.drawRectangle({ x: 150, y: 464 - k * 34, width: w, height: 16, color: k === 2 ? rgb(.85, .23, .25) : rgb(.82, .82, .8) }); });
-    if (i === 2) { p.drawLine({ start: { x: 54, y: 300 }, end: { x: 300, y: 300 }, thickness: 1 }); p.drawText('Signature', { x: 54, y: 284, size: 10, font: reg, color: rgb(.45, .45, .5) }); }
-    p.drawText(`${i + 1}`, { x: 54, y: 40, size: 10, font: reg, color: rgb(.5, .5, .55) });
-  });
-  d.setTitle('Folio sample'); d.setAuthor('Folio');
-  return { name: 'folio-sample.pdf', type: 'application/pdf', bytes: await d.save() };
-}
 function home(v) {
-  document.title = 'Folio PDF Tools';
+  document.title = 'Parch PDF Tools';
   F.onDrop = null;
   const q = $('#q'), w = h('div', { class: 'wrap' });
   const drop = h('div', { class: 'drop' },
     icon('file'), h('b', {}, 'Drop a PDF or image here'), h('span', { class: 'hint' }, 'Then choose what to do with it.'),
     h('div', { class: 'row' },
-      h('button', { class: 'btn primary', type: 'button', onclick: async () => { const f = await pick({ accept: PDF + ',' + IMG, multiple: true }); if (f.length) defaultDrop(f); } }, 'Choose files'),
-      h('button', { class: 'btn', type: 'button', onclick: async () => { F.carry = [await samplePdf()]; route(); } }, 'Try the sample')));
+      h('button', { class: 'btn primary', type: 'button', onclick: async () => { const f = await pick({ accept: PDF + ',' + IMG, multiple: true }); if (f.length) defaultDrop(f); } }, 'Choose files')));
   const carry = F.carry.length ? h('div', { class: 'carry' }, icon('file'),
     h('div', { style: 'flex:1;min-width:0' }, h('b', {}, F.carry.length === 1 ? F.carry[0].name : `${F.carry.length} files`), h('div', { class: 'sub' }, 'Ready. Pick a tool below, or open it in the reader.')),
     F.carry.some(isPdf) && h('button', { class: 'btn sm', type: 'button', onclick: () => go('read') }, 'Open in reader'),
@@ -715,8 +699,7 @@ function toolPage(v, t, initial) {
     if (!files.length) {
       main.append(h('div', { class: 'drop', style: 'padding:64px 24px' }, icon(t.icon), h('b', {}, t.multiple ? 'Drop files here' : 'Drop a file here'),
         h('span', { class: 'hint' }, t.accept.includes('image/') ? (t.accept.includes('.pdf') ? 'PDF, JPG, PNG, WebP' : 'JPG, PNG, WebP, GIF') : 'PDF'),
-        h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: choose }, t.multiple ? 'Choose files' : 'Choose file'),
-          t.accept.includes('.pdf') && h('button', { class: 'btn', type: 'button', onclick: async () => add([await samplePdf()]) }, 'Use the sample'))));
+        h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: choose }, t.multiple ? 'Choose files' : 'Choose file'))));
       side.append(h('h3', {}, 'Options'), h('p', { class: 'hint', style: 'margin:0;color:var(--muted)' }, 'Add a file to see the options.'));
       return;
     }
@@ -763,4 +746,4 @@ function toolPage(v, t, initial) {
   if (files.length && t.dynamic) add([]); else draw();
 }
 
-Object.assign(F, { desk, PAPERS, paperOpts, paperPt, sizeLabel, layoutPages, parseRanges, flat, $, h, icon, toast, fmtSize, stem, tick, isPdf, isImg, hexRgb, pick, saveFile, loadDoc, openJs, renderPage, canvasBlob, blobBytes, geom, go, route, zip, UserError, embedImage, PDF, IMG, samplePdf });
+Object.assign(F, { desk, PAPERS, paperOpts, paperPt, sizeLabel, layoutPages, parseRanges, flat, $, h, icon, toast, fmtSize, stem, tick, isPdf, isImg, hexRgb, pick, saveFile, loadDoc, openJs, renderPage, canvasBlob, blobBytes, geom, go, route, zip, UserError, embedImage, PDF, IMG });

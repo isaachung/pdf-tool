@@ -1,9 +1,9 @@
 {
-  "name": "pdf-tool",
-  "productName": "Folio",
-  "version": "1.0.0",
-  "description": "Folio: a private PDF toolkit and reader that works offline and prints to any sheet size.",
-  "author": "Folio",
+  "name": "parch",
+  "productName": "Parch",
+  "version": "1.1.0",
+  "description": "Parch",
+  "author": "Parch",
   "private": true,
   "main": "main.js",
   "scripts": {
@@ -16,17 +16,19 @@
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "com.folio.pdftool",
-    "productName": "Folio",
+    "appId": "com.parch.app",
+    "productName": "Parch",
     "files": [
       "main.js",
       "preload.js",
-      "app/**/*"
+      "app/**/*",
+      "build/icon.png"
     ],
     "fileAssociations": [
       {
         "ext": "pdf",
         "name": "PDF Document",
+        "description": "PDF Document",
         "role": "Editor",
         "mimeType": "application/pdf"
       }
@@ -62,9 +64,17 @@
     "publish": [
       {
         "provider": "github",
+        "owner": "isaachung",
+        "repo": "pdf-tool",
         "releaseType": "release"
       }
     ],
-    "artifactName": "Folio-${version}-${os}-${arch}.${ext}"
+    "artifactName": "Parch-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "buildResources": "build"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
   }
 }

@@ -1,4 +1,4 @@
-/* Folio workspaces: reader, editor (annotate / sign / redact), page organizer, OCR. */
+/* Parch workspaces: reader, editor (annotate / sign / redact), page organizer, OCR. */
 'use strict';
 (() => {
 const { $, h, icon, toast, stem, tick, isPdf, pick, saveFile, loadDoc, renderPage, canvasBlob, blobBytes, geom, go, UserError, PDF, IMG } = F;
@@ -45,8 +45,7 @@ function withFile(v, t, files, start) {
     F.onDrop = use;
     v.append(h('div', { class: 'wrap tool' }, h('button', { class: 'back', type: 'button', onclick: () => go('') }, icon('back'), 'All tools'), h('h1', {}, t.name), h('p', { class: 'lede' }, t.desc),
       h('div', { class: 'drop', style: 'padding:64px 24px;max-width:720px' }, icon(t.icon), h('b', {}, 'Drop a PDF here'), h('div', { class: 'row' },
-        h('button', { class: 'btn primary', type: 'button', onclick: async () => use(await pick({ accept: PDF, multiple: t.multiple })) }, 'Choose file'),
-        h('button', { class: 'btn', type: 'button', onclick: async () => use([await F.samplePdf()]) }, 'Use the sample')))));
+        h('button', { class: 'btn primary', type: 'button', onclick: async () => use(await pick({ accept: PDF, multiple: t.multiple })) }, 'Choose file')))));
   };
   files.length ? begin(files) : ask();
   return () => { st.dead = true; F.onDrop = null; st.dispose && st.dispose(); };
@@ -400,7 +399,7 @@ F.ocr = async ({ files: [f], progress }) => {
 
 /* ================= Print (desktop app) ================= */
 F.printDialog = async file => {
-  if (!F.desk) return toast('Printing is available in the Folio desktop app.');
+  if (!F.desk) return toast('Printing is available in the Parch desktop app.');
   let doc, printers;
   try { doc = await loadDoc(file); printers = await F.desk.printers(); } catch (e) { return toast(e instanceof UserError ? e.message : 'Could not prepare this file for printing.'); }
   if (!printers.length) return toast('No printers are installed on this computer.');

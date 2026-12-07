@@ -1,4 +1,4 @@
-# Folio
+# Parch
 
 A private PDF toolkit and reader for the desktop. Everything runs on your computer: files are never uploaded.
 
@@ -14,16 +14,16 @@ A private PDF toolkit and reader for the desktop. Everything runs on your comput
 
 Download the latest installer from the **Releases** page of this repository.
 
-- **Windows:** run `Folio Setup x.y.z.exe`. The installer is not code-signed, so Windows shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
-- **Mac:** open the `.dmg` (`arm64` for Apple silicon, `x64` for Intel) and drag Folio to Applications. The app is not notarized, so the first launch is blocked. Open **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
+- **Windows:** run `Parch Setup x.y.z.exe`. The installer is not code-signed, so Windows shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
+- **Mac:** open the `.dmg` (`arm64` for Apple silicon, `x64` for Intel) and drag Parch to Applications. The app is not notarized, so the first launch is blocked. Open **System Settings → Privacy & Security**, scroll down and choose **Open Anyway**.
 
-To open PDFs in Folio by double-clicking, set it as the default app for `.pdf` files in your system settings.
+To open PDFs in Parch by double-clicking, set it as the default app for `.pdf` files in your system settings.
 
 ## Printing large sheets
 
 1. Open the PDF and choose **Print** (Ctrl/Cmd + P).
 2. Pick the printer and the sheet size. For scaled drawings keep **Actual size**.
-3. Folio hands the job to the system print dialog. Confirm the paper or roll there and make sure any driver option named "fit to page" or "scale" is off.
+3. Parch hands the job to the system print dialog. Confirm the paper or roll there and make sure any driver option named "fit to page" or "scale" is off.
 
 Check a new printer once with a drawing that has a scale bar before trusting it for scaled output.
 

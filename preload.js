@@ -1,5 +1,5 @@
 const { contextBridge, ipcRenderer } = require('electron');
-contextBridge.exposeInMainWorld('folioDesktop', {
+contextBridge.exposeInMainWorld('parchDesktop', {
   ready: () => ipcRenderer.invoke('ready'),
   save: file => ipcRenderer.invoke('save', file),
   printers: () => ipcRenderer.invoke('printers'),
