@@ -1,34 +1,61 @@
-name: Build and release
-# A push to main with a version in package.json that has no release yet
-# creates release v<version> and attaches the Windows and Mac installers.
+name: Test, build and release
+# Every push to main is tested. When the version in package.json has no complete release yet,
+# release v<version> is created and the Windows and Mac installers are attached.
 on:
   push:
     branches: [main]
   workflow_dispatch:
+# Jobs get read-only access unless they say otherwise.
 permissions:
-  contents: write
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
 jobs:
-  prepare:
+  test:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Known vulnerabilities in what ships
+        run: npm audit --omit=dev --audit-level=high
+      - name: Input checks
+        run: node test/guards.test.js
+      - name: Security and regression tests in the real app
+        run: xvfb-run -a npx electron --no-sandbox test/run.js
+  prepare:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.v.outputs.tag }}
       release: ${{ steps.v.outputs.release }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - id: v
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v$(node -p "require('./package.json').version")"
+          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "Unexpected version $TAG"; exit 1 ;; esac
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --target "$GITHUB_SHA" --title "Parch $TAG" --generate-notes
             echo "release=true" >> "$GITHUB_OUTPUT"
-          elif [ "$(gh release view "$TAG" --json assets --jq '.assets | length')" = "0" ]; then
+          elif [ "$(gh release view "$TAG" --json assets --jq '[.assets[].name | select(test("\\.(exe|dmg)$"))] | length')" -lt 3 ]; then
             echo "release=true" >> "$GITHUB_OUTPUT"
           else
             echo "release=false" >> "$GITHUB_OUTPUT"
-            echo "Release $TAG already has installers. Nothing to publish."
+            echo "Release $TAG already has its installers. Nothing to publish."
           fi
   build:
     needs: prepare
@@ -40,28 +67,48 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - run: npm ci
       - run: npx electron-builder --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - name: Attach installers to the release
-        if: ${{ needs.prepare.outputs.release == 'true' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          ls dist
-          for f in dist/*.exe dist/*.dmg dist/*.blockmap dist/latest*.yml; do
-            if [ -f "$f" ]; then gh release upload "$TAG" "$f" --clobber; fi
-          done
       - uses: actions/upload-artifact@v4
         with:
           name: parch-${{ matrix.os }}
+          if-no-files-found: error
           path: |
             dist/*.exe
             dist/*.dmg
+            dist/*.blockmap
+            dist/latest*.yml
+  # The only job that can write to the release. It runs no project code and installs no packages.
+  publish:
+    needs: [prepare, build]
+    if: ${{ needs.prepare.outputs.release == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Attach installers to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -la out
+          for f in out/*.exe out/*.dmg out/*.blockmap; do
+            if [ -f "$f" ]; then gh release upload "$TAG" "$f" --clobber; fi
+          done
+          # Update manifests go last, so no installed copy is told about a version before its files exist.
+          for f in out/latest*.yml; do
+            if [ -f "$f" ]; then gh release upload "$TAG" "$f" --clobber; fi
+          done

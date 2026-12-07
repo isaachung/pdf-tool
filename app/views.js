@@ -183,7 +183,7 @@ F.views.edit = (v, t, files) => withFile(v, t, files, async ([file]) => {
   let objs = [], sel = null, tl = t.mode === 'redact' ? 'redact' : 'select', color = '#111111', sizeIx = 1, pending = null, undo = [], seq = 1;
   const SZ = { text: [11, 14, 20, 30], draw: [1.2, 2.2, 4, 7] };
   const stage = h('div', { class: 'stage' });
-  const TL = [['select', 'cursor', 'Select and move'], ['text', 'type', 'Add text'], ['draw', 'pen', 'Draw'], ['highlight', 'hl', 'Highlight'], ['rect', 'square', 'Rectangle'], ['whiteout', 'erase', 'Whiteout'], ['redact', 'redact', 'Redact'], ['image', 'image', 'Add image'], ['sign', 'sign', 'Signature']];
+  const TL = [['select', 'cursor', 'Select and move'], ['text', 'type', 'Add text'], ['draw', 'pen', 'Draw'], ['highlight', 'hl', 'Highlight'], ['rect', 'square', 'Rectangle'], ['whiteout', 'erase', 'Whiteout (covers content, does not remove it)'], ['redact', 'redact', 'Redact'], ['image', 'image', 'Add image'], ['sign', 'sign', 'Signature']];
   const tbs = {}, sws = [];
   const setTool = k => { tl = k; for (const n in tbs) tbs[n].classList.toggle('on', n === k); stage.querySelectorAll('.overlay').forEach(o => o.classList.toggle('tool-on', k !== 'select')); if (k !== 'select') select(null); };
   const snap = () => { undo.push(JSON.stringify(objs)); if (undo.length > 60) undo.shift(); };
@@ -274,34 +274,44 @@ F.views.edit = (v, t, files) => withFile(v, t, files, async ([file]) => {
     if (e.key === 'Escape') setTool('select');
   };
   document.addEventListener('keydown', onKey);
+  /* Builds the edited PDF. If anything is redacted the file is rebuilt from scratch: redacted pages become
+     images and only the remaining pages are copied over, so the original text of a redacted page is not
+     carried into the output in any form. */
+  async function build() {
+    const src = await loadDoc(file), red = new Set(objs.filter(o => o.kind === 'redact').map(o => o.page));
+    let doc = src;
+    if (red.size) {
+      doc = await PDFDocument.create();
+      const copied = await doc.copyPages(src, src.getPageIndices().filter(i => !red.has(i))); let k = 0;
+      for (let pi = 0; pi < src.getPageCount(); pi++) {
+        if (!red.has(pi)) { doc.addPage(copied[k++]); continue; }
+        const c = await renderPage(pdf, pi + 1, 2.2), S = c._scale, x = c.getContext('2d'); x.fillStyle = '#000';
+        objs.filter(o => o.kind === 'redact' && o.page === pi).forEach(o => x.fillRect(o.x * S, o.y * S, o.w * S, o.h * S));
+        const img = await doc.embedJpg(await blobBytes(await canvasBlob(c, 'image/jpeg', .9))), w = c.width / S, hh = c.height / S;
+        doc.addPage([w, hh]).drawImage(img, { x: 0, y: 0, width: w, height: hh });
+      }
+    }
+    const font = await doc.embedFont(StandardFonts.Helvetica), pages = doc.getPages(), imgs = {};
+    for (const o of objs) {
+      const p = pages[o.page], g = geom(p);
+      if (o.type === 'text') o.text.split('\n').forEach((line, i) => { const q = g.pt(o.x, o.y + o.size * .95 + i * o.size * 1.2); p.drawText(line, { x: q.x, y: q.y, size: o.size, font, color: hexRgb(o.color), rotate: degrees(g.R) }); });
+      else if (o.type === 'path') { for (let i = 1; i < o.pts.length; i++) p.drawLine({ start: g.pt(o.x + o.pts[i - 1][0], o.y + o.pts[i - 1][1]), end: g.pt(o.x + o.pts[i][0], o.y + o.pts[i][1]), thickness: o.width, color: hexRgb(o.color), lineCap: PDFLib.LineCapStyle.Round }); }
+      else if (o.type === 'image') { const im = imgs[o.url] || (imgs[o.url] = /^data:image\/jpeg/.test(o.url) ? await doc.embedJpg(dataBytes(o.url)) : await doc.embedPng(dataBytes(o.url))); const q = g.pt(o.x, o.y + o.h); p.drawImage(im, { x: q.x, y: q.y, width: o.w, height: o.h, rotate: degrees(g.R) }); }
+      else if (o.kind !== 'redact') { const q = g.pt(o.x, o.y + o.h), b = { x: q.x, y: q.y, width: o.w, height: o.h, rotate: degrees(g.R) };
+        if (o.kind === 'rect') p.drawRectangle({ ...b, borderColor: hexRgb(o.color), borderWidth: 1.5 });
+        else if (o.kind === 'highlight') p.drawRectangle({ ...b, color: rgb(1, .83, 0), opacity: .42, blendMode: PDFLib.BlendMode.Multiply });
+        else p.drawRectangle({ ...b, color: rgb(1, 1, 1) }); }
+    }
+    return doc.save();
+  }
   async function save() {
     if (document.activeElement && document.activeElement.isContentEditable) document.activeElement.blur();
     if (!objs.length) return toast('Nothing added yet. Pick a tool and click the page.');
     toast('Building your PDF');
-    try {
-      const doc = await loadDoc(file), font = await doc.embedFont(StandardFonts.Helvetica);
-      const red = [...new Set(objs.filter(o => o.kind === 'redact').map(o => o.page))];
-      for (const pi of red) {
-        const c = await renderPage(pdf, pi + 1, 2.2), x = c.getContext('2d'); x.fillStyle = '#000';
-        objs.filter(o => o.kind === 'redact' && o.page === pi).forEach(o => x.fillRect(o.x * 2.2, o.y * 2.2, o.w * 2.2, o.h * 2.2));
-        const img = await doc.embedJpg(await blobBytes(await canvasBlob(c, 'image/jpeg', .9))), w = c.width / 2.2, hh = c.height / 2.2;
-        doc.removePage(pi); doc.insertPage(pi, [w, hh]).drawImage(img, { x: 0, y: 0, width: w, height: hh });
-      }
-      const pages = doc.getPages(), imgs = {};
-      for (const o of objs) {
-        const p = pages[o.page], g = geom(p);
-        if (o.type === 'text') o.text.split('\n').forEach((line, i) => { const q = g.pt(o.x, o.y + o.size * .95 + i * o.size * 1.2); p.drawText(line, { x: q.x, y: q.y, size: o.size, font, color: hexRgb(o.color), rotate: degrees(g.R) }); });
-        else if (o.type === 'path') { for (let i = 1; i < o.pts.length; i++) p.drawLine({ start: g.pt(o.x + o.pts[i - 1][0], o.y + o.pts[i - 1][1]), end: g.pt(o.x + o.pts[i][0], o.y + o.pts[i][1]), thickness: o.width, color: hexRgb(o.color), lineCap: PDFLib.LineCapStyle.Round }); }
-        else if (o.type === 'image') { const im = imgs[o.url] || (imgs[o.url] = /^data:image\/jpeg/.test(o.url) ? await doc.embedJpg(dataBytes(o.url)) : await doc.embedPng(dataBytes(o.url))); const q = g.pt(o.x, o.y + o.h); p.drawImage(im, { x: q.x, y: q.y, width: o.w, height: o.h, rotate: degrees(g.R) }); }
-        else if (o.kind !== 'redact') { const q = g.pt(o.x, o.y + o.h), b = { x: q.x, y: q.y, width: o.w, height: o.h, rotate: degrees(g.R) };
-          if (o.kind === 'rect') p.drawRectangle({ ...b, borderColor: hexRgb(o.color), borderWidth: 1.5 });
-          else if (o.kind === 'highlight') p.drawRectangle({ ...b, color: rgb(1, .83, 0), opacity: .42, blendMode: PDFLib.BlendMode.Multiply });
-          else p.drawRectangle({ ...b, color: rgb(1, 1, 1) }); }
-      }
-      await saveFile(`${stem(file.name)}-${t.mode === 'sign' ? 'signed' : t.mode === 'redact' ? 'redacted' : 'edited'}.pdf`, new Blob([await doc.save()], { type: 'application/pdf' }));
-    } catch (e) { console.error(e); toast(e instanceof UserError ? e.message : /WinAnsi|encode/i.test(e.message) ? 'Text boxes support Latin characters only.' : 'Could not save: ' + e.message); }
+    try { await saveFile(`${stem(file.name)}-${t.mode === 'sign' ? 'signed' : t.mode === 'redact' ? 'redacted' : 'edited'}.pdf`, new Blob([await build()], { type: 'application/pdf' })); }
+    catch (e) { console.error(e); toast(e instanceof UserError ? e.message : /WinAnsi|encode/i.test(e.message) ? 'Text boxes support Latin characters only.' : 'Could not save: ' + e.message); }
   }
-  F._ed = { get objs() { return objs; }, save };
+  F._ed = { get objs() { return objs; }, save, build };
   return () => { document.removeEventListener('keydown', onKey); stack.destroy(); pdf.destroy(); };
 });
 
@@ -381,7 +391,7 @@ F.ocr = async ({ files: [f], progress }) => {
     for (let i = 0; i < n; i++) {
       progress(i / n, `Reading page ${i + 1} of ${n}`);
       let c, k = S, page;
-      if (pdf) { c = await renderPage(pdf, i + 1, S); page = doc.getPage(i); }
+      if (pdf) { c = await renderPage(pdf, i + 1, S); k = c._scale; page = doc.getPage(i); }
       else { const im = await F.embedImage(doc, f); const bm = await createImageBitmap(new Blob([f.bytes], { type: f.type })); c = document.createElement('canvas'); c.width = bm.width; c.height = bm.height; c.getContext('2d').drawImage(bm, 0, 0); k = 1 / .75; page = doc.addPage([im.width * .75, im.height * .75]); page.drawImage(im, { x: 0, y: 0, width: im.width * .75, height: im.height * .75 }); }
       const { data } = await worker.recognize(c); texts.push(data.text.trim());
       const g = geom(page);

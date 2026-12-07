@@ -37,9 +37,17 @@ npm install
 npm start
 ```
 
+## Test
+
+```bash
+npm test
+```
+
+See [SECURITY.md](SECURITY.md) for the security design and its limits.
+
 ## Release
 
-Bump `version` in `package.json` and push to `main`. GitHub Actions creates release `v<version>` and attaches the Windows and Mac installers. Pushes that leave the version unchanged publish nothing.
+Bump `version` in `package.json` and push to `main`. GitHub Actions runs the tests, then creates release `v<version>` and attaches the Windows and Mac installers. Pushes that leave the version unchanged publish nothing.
 
 ## Built with
 

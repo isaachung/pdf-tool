@@ -1,7 +1,7 @@
 {
   "name": "parch",
   "productName": "Parch",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Parch",
   "author": "Parch",
   "private": true,
@@ -9,11 +9,12 @@
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --publish never",
-    "release": "electron-builder --publish always"
+    "release": "electron-builder --publish always",
+    "test": "node test/guards.test.js && electron --no-sandbox test/run.js"
   },
   "devDependencies": {
-    "electron": "^33.4.11",
-    "electron-builder": "^25.1.8"
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
   },
   "build": {
     "appId": "com.parch.app",
@@ -21,6 +22,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "guards.js",
       "app/**/*",
       "build/icon.png"
     ],
@@ -72,9 +74,15 @@
     "artifactName": "Parch-${version}-${os}-${arch}.${ext}",
     "directories": {
       "buildResources": "build"
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true
     }
   },
   "dependencies": {
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.8.11"
   }
 }

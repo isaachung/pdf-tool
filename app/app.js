@@ -67,7 +67,8 @@ const stem = n => n.replace(/\.[^.]+$/, '');
 const pad = (n, w) => String(n).padStart(w, '0');
 const tick = () => new Promise(r => setTimeout(r));
 const isPdf = f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
-const isImg = f => /^image\//.test(f.type) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name);
+/* Raster images only. SVG is excluded because it can carry scripts and external references. */
+const isImg = f => /^image\/(png|jpe?g|webp|gif|bmp)$/i.test(f.type) || (!f.type && /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name));
 const hexRgb = hx => { const n = parseInt(hx.slice(1), 16); return rgb((n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255); };
 
 /* ---------- files ---------- */
@@ -104,8 +105,19 @@ async function saveFile(name, data) {
   document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
 class UserError extends Error {}
+/* A loaded PDF still holds its old object streams and cross-reference streams as loose objects. They are no
+   longer used, but they would be written back out with stale copies of anything a tool removes or changes
+   (metadata, form values, encryption data). Drop them so the saved file holds only the current objects. */
+function purgeStale(doc) {
+  const N = PDFName.of, latin = new TextDecoder('latin1');
+  for (const [ref, ob] of doc.context.enumerateIndirectObjects()) {
+    if (ob instanceof PDFRawStream) { const t = ob.dict.get(N('Type')); if (t === N('ObjStm') || t === N('XRef')) doc.context.delete(ref); }
+    else if (ob instanceof PDFLib.PDFInvalidObject && ob.data && /\/Type\s*\/(XRef|ObjStm)/.test(latin.decode(ob.data.subarray(0, 2048)))) doc.context.delete(ref);
+  }
+  return doc;
+}
 async function loadDoc(file, extra) {
-  try { return await PDFDocument.load(file.bytes, { updateMetadata: false, ...extra }); }
+  try { return purgeStale(await PDFDocument.load(file.bytes, { updateMetadata: false, ...extra })); }
   catch (e) {
     if (/encrypt|password/i.test(e.message)) throw new UserError(`"${file.name}" is password-protected. Run it through Unlock first.`);
     throw new UserError(`"${file.name}" could not be read as a PDF.`);
@@ -118,10 +130,15 @@ async function openJs(file, password) {
     throw new UserError(`"${file.name}" could not be opened.`);
   }
 }
+const MAX_PIXELS = 50e6, MAX_SIDE = 16000, MAX_TILES = 400;
 async function renderPage(pdf, n, scale, rot) {
-  const page = await pdf.getPage(n);
-  const vp = page.getViewport(rot == null ? { scale } : { scale, rotation: rot });
-  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(vp.width)); c.height = Math.max(1, Math.round(vp.height));
+  const page = await pdf.getPage(n), opt = s => (rot == null ? { scale: s } : { scale: s, rotation: rot });
+  /* A hostile or simply huge page must not ask for an unbounded bitmap. The scale actually used is on canvas._scale. */
+  let vp = page.getViewport(opt(scale));
+  if (!(vp.width > 0 && vp.height > 0)) throw new UserError('This PDF has a page with no usable size.');
+  const over = Math.max(vp.width * vp.height / MAX_PIXELS, (Math.max(vp.width, vp.height) / MAX_SIDE) ** 2);
+  if (over > 1) { scale /= Math.sqrt(over); vp = page.getViewport(opt(scale)); }
+  const c = document.createElement('canvas'); c._scale = scale; c.width = Math.max(1, Math.round(vp.width)); c.height = Math.max(1, Math.round(vp.height));
   const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
   await page.render({ canvasContext: ctx, viewport: vp }).promise;
   return c;
@@ -176,7 +193,8 @@ async function layoutPages(src, idx, { paper, mode }) {
     if (!p.node.Contents()) { out.addPage([W, H]); continue; } /* blank page */
     let emb; try { emb = await out.embedPage(p, { left: b.x, bottom: b.y, right: b.x + b.width, top: b.y + b.height }); } catch (e) { out.addPage([W, H]); continue; }
     const put = (pg, X0, Y0, s) => { const w = b.width * s, hh = b.height * s, o = g.R === 0 ? [X0, Y0] : g.R === 90 ? [X0, Y0 + w] : g.R === 180 ? [X0 + w, Y0 + hh] : [X0 + hh, Y0]; pg.drawPage(emb, { x: o[0], y: o[1], xScale: s, yScale: s, rotate: degrees(-g.R) }); };
-    if (mode === 'tile') { const cols = Math.ceil(g.W / W - .01), rows = Math.ceil(g.H / H - .01); for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) put(out.addPage([W, H]), -c * W, H + r * H - g.H, 1); }
+    if (!(g.W > 0 && g.H > 0 && g.W <= 2e5 && g.H <= 2e5)) throw new UserError(`Page ${i + 1} has an unusable size.`);
+    if (mode === 'tile') { const cols = Math.ceil(g.W / W - .01), rows = Math.ceil(g.H / H - .01); if (cols * rows > MAX_TILES) throw new UserError(`Page ${i + 1} would need ${cols * rows} sheets at this size. Choose a larger sheet, or Fit to sheet.`); for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) put(out.addPage([W, H]), -c * W, H + r * H - g.H, 1); }
     else { const s = mode === 'fit' ? Math.min(W / g.W, H / g.H) : 1; put(out.addPage([W, H]), (W - g.W * s) / 2, (H - g.H * s) / 2, s); }
   }
   return out;
@@ -219,9 +237,9 @@ async function rasterize(file, { dpi, quality, gray }, progress) {
   for (let n = 1; n <= pdf.numPages; n++) {
     progress(n / pdf.numPages, `Rendering page ${n} of ${pdf.numPages}`);
     let c = await renderPage(pdf, n, dpi / 72);
-    if (gray) { const g = document.createElement('canvas'); g.width = c.width; g.height = c.height; const x = g.getContext('2d'); x.filter = 'grayscale(1)'; x.drawImage(c, 0, 0); c = g; }
+    if (gray) { const g = document.createElement('canvas'); g.width = c.width; g.height = c.height; const x = g.getContext('2d'); x.filter = 'grayscale(1)'; x.drawImage(c, 0, 0); g._scale = c._scale; c = g; }
     const img = await out.embedJpg(await blobBytes(await canvasBlob(c, 'image/jpeg', quality)));
-    const w = c.width * 72 / dpi, hh = c.height * 72 / dpi;
+    const w = c.width / c._scale, hh = c.height / c._scale;
     out.addPage([w, hh]).drawImage(img, { x: 0, y: 0, width: w, height: hh });
     c.width = c.height = 0;
   }
@@ -241,6 +259,7 @@ async function recompressImages(doc, maxSide, q, progress) {
       const bpc = d.lookup(N('BitsPerComponent')), cs = d.lookup(N('ColorSpace'));
       if (!bpc || bpc.asNumber() !== 8) continue;
       const w = d.lookup(N('Width')).asNumber(), hh = d.lookup(N('Height')).asNumber();
+      if (!(w > 0 && hh > 0) || w * hh > MAX_PIXELS) continue; /* oversized or malformed image: leave it alone */
       let comps = cs === N('DeviceRGB') ? 3 : cs === N('DeviceGray') ? 1 : 0;
       if (!comps && cs && cs.lookup && cs.lookup(0) === N('ICCBased')) { const n = cs.lookup(1).dict.lookup(N('N')); comps = n ? n.asNumber() : 0; }
       if (comps !== 1 && comps !== 3) continue;
@@ -479,8 +498,8 @@ const TOOLS = F.TOOLS = [
         latin(() => { for (const p of d.getPages()) {
           const g = geom(p);
           if (o.layout === 'center') stampText(p, font, o.text, g.W / 2, g.H / 2, size, col, o.opacity / 100, +o.angle);
-          else { const sx = font.widthOfTextAtSize(o.text, size) + size * 2, sy = size * 4; let r = 0;
-            for (let y = sy / 2; y < g.H + sy; y += sy, r++) for (let x = (r % 2 ? 0 : sx / 2) - sx; x < g.W + sx; x += sx) stampText(p, font, o.text, x, y, size, col, o.opacity / 100, +o.angle); }
+          else { const sx = font.widthOfTextAtSize(o.text, size) + size * 2, sy = size * 4; let r = 0, count = 0;
+            for (let y = sy / 2; y < g.H + sy && count < 4000; y += sy, r++) for (let x = (r % 2 ? 0 : sx / 2) - sx; x < g.W + sx && count < 4000; x += sx, count++) stampText(p, font, o.text, x, y, size, col, o.opacity / 100, +o.angle); }
         } });
         outs.push(pdfOut(f, 'watermarked', await d.save()));
       }
@@ -507,7 +526,7 @@ const TOOLS = F.TOOLS = [
     } },
   { id: 'crop', cat: 'Edit', icon: 'crop', name: 'Crop', desc: 'Trim the margins of every page.', accept: PDF, cta: 'Crop pages',
     lede: 'Cut white space or scanner borders from all four sides.',
-    fields: ['Top', 'Right', 'Bottom', 'Left'].map(s => ({ id: s.toLowerCase(), type: 'number', label: s + ' (mm)', def: 10, min: 0 })),
+    fields: [...['Top', 'Right', 'Bottom', 'Left'].map(s => ({ id: s.toLowerCase(), type: 'number', label: s + ' (mm)', def: 10, min: 0 })), { id: 'n', type: 'note', text: 'Cropping hides the trimmed area. The content is still inside the file, so use Redact for anything confidential.' }],
     async run({ files: [f], o }) {
       const d = await loadDoc(f), k = 72 / 25.4;
       for (const p of d.getPages()) {
@@ -532,7 +551,9 @@ const TOOLS = F.TOOLS = [
       const d = await loadDoc(f);
       for (const k of ['Title', 'Author', 'Subject', 'Creator', 'Producer']) d['set' + k](o.strip ? '' : (o[k] || ''));
       d.setKeywords(o.strip || !o.Keywords ? [] : [o.Keywords]);
-      if (o.strip) { try { d.catalog.delete(PDFName.of('Metadata')); const info = d.context.lookup(d.context.trailerInfo.Info); if (info && info.delete) ['CreationDate', 'ModDate'].forEach(k => info.delete(PDFName.of(k))); } catch (e) {} }
+      if (o.strip) { /* Delete the metadata objects themselves: an unlinked object is still written to the file. */
+        for (const [ref, ob] of d.context.enumerateIndirectObjects()) if (ob instanceof PDFRawStream && ob.dict.get(PDFName.of('Type')) === PDFName.of('Metadata')) d.context.delete(ref);
+        try { d.catalog.delete(PDFName.of('Metadata')); const info = d.context.lookup(d.context.trailerInfo.Info); if (info && info.delete) ['CreationDate', 'ModDate'].forEach(k => info.delete(PDFName.of(k))); } catch (e) {} }
       return [pdfOut(f, o.strip ? 'clean' : 'properties', await d.save())];
     } },
 
@@ -557,6 +578,8 @@ const TOOLS = F.TOOLS = [
       let d;
       try { d = await PDFDocument.load(f.bytes, { password: o.pw || '', updateMetadata: false }); }
       catch (e) { throw new UserError(/password|decrypt|encrypt/i.test(e.message) ? 'That password did not open the file.' : `"${f.name}" could not be read as a PDF.`); }
+      /* Drop the old encryption dictionary along with the stale streams. */
+      purgeStale(d);
       for (const [ref, ob] of d.context.enumerateIndirectObjects()) if (ob instanceof PDFLib.PDFDict && ob.get(PDFName.of('Filter')) === PDFName.of('Standard')) d.context.delete(ref);
       const bytes = await d.save();
       try { await PDFDocument.load(bytes); } catch (e) { throw new UserError('That password did not open the file.'); }
@@ -746,4 +769,4 @@ function toolPage(v, t, initial) {
   if (files.length && t.dynamic) add([]); else draw();
 }
 
-Object.assign(F, { desk, PAPERS, paperOpts, paperPt, sizeLabel, layoutPages, parseRanges, flat, $, h, icon, toast, fmtSize, stem, tick, isPdf, isImg, hexRgb, pick, saveFile, loadDoc, openJs, renderPage, canvasBlob, blobBytes, geom, go, route, zip, UserError, embedImage, PDF, IMG });
+Object.assign(F, { MAX_PIXELS, desk, PAPERS, paperOpts, paperPt, sizeLabel, layoutPages, parseRanges, flat, $, h, icon, toast, fmtSize, stem, tick, isPdf, isImg, hexRgb, pick, saveFile, loadDoc, openJs, renderPage, canvasBlob, blobBytes, geom, go, route, zip, UserError, embedImage, PDF, IMG });

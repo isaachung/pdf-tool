@@ -1,8 +1,10 @@
 /* Parch desktop shell: window, file open/save, printing. All PDF work happens in the renderer. */
-const { app, BrowserWindow, ipcMain, dialog, Menu, protocol, net, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, protocol, net, shell, session } = require('electron');
 const path = require('path'), fs = require('fs'), os = require('os'), { pathToFileURL } = require('url');
 
+const guards = require('./guards');
 const APP_DIR = path.join(__dirname, 'app');
+const TESTING = !app.isPackaged && typeof global.__parchTest === 'function';
 const RELEASES = 'https://github.com/isaachung/pdf-tool/releases';
 let win = null, rendererReady = false, pending = [];
 
@@ -23,11 +25,12 @@ pending.push(...process.argv.slice(1).filter(isPdf));
 
 function createWindow() {
   rendererReady = false;
-  win = new BrowserWindow({ width: 1320, height: 880, minWidth: 720, minHeight: 520, title: 'Parch', icon: path.join(__dirname, 'build', 'icon.png'), backgroundColor: '#fafaf9', show: !process.env.PARCH_SMOKE,
+  win = new BrowserWindow({ width: 1320, height: 880, minWidth: 720, minHeight: 520, title: 'Parch', icon: path.join(__dirname, 'build', 'icon.png'), backgroundColor: '#fafaf9', show: !TESTING,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
   win.loadURL('parch://app/index.html');
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('parch://app/')) e.preventDefault(); });
+  win.webContents.on('will-navigate', (e, url) => { if (!guards.isAppUrl(url)) e.preventDefault(); });
+  win.webContents.on('will-attach-webview', e => e.preventDefault());
   win.on('closed', () => { win = null; });
 }
 const send = k => win && win.webContents.send('menu', k);
@@ -48,14 +51,20 @@ function buildMenu() {
 }
 
 app.whenReady().then(() => {
-  protocol.handle('parch', req => {
-    const rel = decodeURIComponent(new URL(req.url).pathname), file = path.normalize(path.join(APP_DIR, rel));
-    if (!file.startsWith(APP_DIR + path.sep)) return new Response('Not found', { status: 404 });
-    return net.fetch(pathToFileURL(file).toString());
+  /* The window gets no device, notification or other browser permissions. */
+  session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+  protocol.handle('parch', async req => {
+    const file = req.method === 'GET' ? guards.resolveAppFile(APP_DIR, req.url) : null;
+    if (!file) return new Response('Not found', { status: 404 });
+    let res; try { res = await net.fetch(pathToFileURL(file).toString()); } catch (e) { return new Response('Not found', { status: 404 }); }
+    const headers = new Headers(res.headers);
+    headers.set('Content-Security-Policy', guards.CSP); headers.set('X-Content-Type-Options', 'nosniff');
+    return new Response(res.body, { status: res.status, headers });
   });
   buildMenu(); createWindow(); setupUpdates();
   app.on('activate', () => { if (!win) createWindow(); });
-  if (process.env.PARCH_SMOKE) require(process.env.PARCH_SMOKE)(win, app);
+  if (TESTING) global.__parchTest(win, app);
 });
 /* Updates. Windows downloads in the background and installs on quit. Mac builds are not code-signed,
    which macOS requires for silent updates, so there Parch offers the new download instead. */
@@ -73,7 +82,7 @@ async function checkForUpdates(manual) {
     }
     const res = await net.fetch(`${RELEASES}/latest/download/latest.yml`, { cache: 'no-store' });
     const m = res.ok && /^version:\s*(\S+)/m.exec(await res.text());
-    if (!m) throw new Error('no release information');
+    if (!m || !guards.isVersion(m[1])) throw new Error('no release information');
     if (!newer(m[1], app.getVersion())) return say('Parch is up to date', `Version ${app.getVersion()}`);
     const r = await dialog.showMessageBox(win, { type: 'info', buttons: ['Download', 'Later'], defaultId: 0, message: `Parch ${m[1]} is available`, detail: 'Download it, open the disk image and drag Parch to Applications to replace this version.' });
     if (r.response === 0) shell.openExternal(`${RELEASES}/download/v${m[1]}/Parch-${m[1]}-mac-${process.arch === 'arm64' ? 'arm64' : 'x64'}.dmg`);
@@ -95,28 +104,45 @@ function setupUpdates() {
 }
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
-ipcMain.handle('ready', () => { rendererReady = true; const files = pending.filter(isPdf).map(readFile); pending = []; return files; });
-ipcMain.handle('save', async (_e, { name, bytes }) => {
-  const ext = path.extname(name).slice(1) || 'pdf';
-  const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), path.basename(name)), filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+/* Every request must come from the app's own page in the main window. */
+function handle(channel, fn) {
+  ipcMain.handle(channel, (e, arg) => {
+    if (!win || e.sender !== win.webContents || !e.senderFrame || !guards.isAppUrl(e.senderFrame.url)) throw new Error('Not allowed');
+    return fn(arg);
+  });
+}
+handle('ready', () => { rendererReady = true; const files = pending.filter(isPdf).map(readFile); pending = []; return files; });
+handle('save', async file => {
+  const { base, ext } = guards.safeSaveName(file && file.name), data = guards.toBuffer(file && file.bytes);
+  const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), base), filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
   if (r.canceled || !r.filePath) return null;
-  fs.writeFileSync(r.filePath, Buffer.from(bytes)); return r.filePath;
+  // The dialog may return a name the person retyped; keep the type to the harmless list.
+  if (!guards.SAVE_EXTENSIONS.includes(path.extname(r.filePath).slice(1).toLowerCase())) throw new Error('This file type cannot be saved');
+  fs.writeFileSync(r.filePath, data); return r.filePath;
 });
-ipcMain.handle('printers', async () => (await win.webContents.getPrintersAsync()).map(p => ({ name: p.name, displayName: p.displayName, isDefault: p.isDefault })));
+handle('printers', async () => (await win.webContents.getPrintersAsync()).map(p => ({ name: p.name, displayName: p.displayName, isDefault: p.isDefault })));
 /* Prints a prepared PDF (pages already laid out at the sheet size) through the system print dialog.
-   The PDF is loaded in a hidden window so Chromium sends the original vector pages to the driver. */
-ipcMain.handle('print', async (_e, { bytes, deviceName, copies, widthIn, heightIn }) => {
-  const tmp = path.join(os.tmpdir(), `parch-print-${Date.now()}.pdf`);
-  fs.writeFileSync(tmp, Buffer.from(bytes));
-  const pw = new BrowserWindow({ show: false, parent: win, webPreferences: { plugins: true, sandbox: true } });
-  const done = () => { try { pw.destroy(); } catch (e) {} fs.unlink(tmp, () => {}); };
+   The PDF is loaded in a hidden window so Chromium sends the original vector pages to the driver.
+   The temporary copy lives in a private folder and is removed as soon as the job is handed over. */
+const printDirs = new Set();
+const dropDir = dir => { printDirs.delete(dir); fs.rm(dir, { recursive: true, force: true }, () => {}); };
+app.on('will-quit', () => { for (const d of printDirs) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {} } });
+handle('print', async raw => {
+  const job = guards.printJob(raw);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parch-print-')), tmp = path.join(dir, 'document.pdf');
+  printDirs.add(dir);
+  fs.writeFileSync(tmp, job.bytes, { mode: 0o600 });
+  const pw = new BrowserWindow({ show: false, parent: win, webPreferences: { plugins: true, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  pw.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  pw.webContents.on('will-navigate', e => e.preventDefault());
+  const done = () => { try { pw.destroy(); } catch (e) {} dropDir(dir); };
   try {
     await pw.loadURL(pathToFileURL(tmp).toString());
     await new Promise(r => setTimeout(r, 1500));
-    const landscape = widthIn > heightIn, w = Math.min(widthIn, heightIn), h = Math.max(widthIn, heightIn);
+    const landscape = job.widthIn > job.heightIn, w = Math.min(job.widthIn, job.heightIn), h = Math.max(job.widthIn, job.heightIn);
     return await new Promise(resolve => pw.webContents.print({
-      silent: false, deviceName, copies: copies || 1, landscape, printBackground: true, scaleFactor: 100,
+      silent: false, deviceName: job.deviceName, copies: job.copies, landscape, printBackground: true, scaleFactor: 100,
       margins: { marginType: 'none' }, pageSize: { width: Math.round(w * 25400), height: Math.round(h * 25400) },
     }, (ok, reason) => { done(); resolve({ ok, reason }); }));
-  } catch (e) { done(); return { ok: false, reason: e.message }; }
+  } catch (e) { done(); return { ok: false, reason: 'The print window could not open this file.' }; }
 });
