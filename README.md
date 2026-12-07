@@ -21,9 +21,9 @@ To open PDFs in Parch by double-clicking, set it as the default app for `.pdf` f
 
 ## Printing large sheets
 
-1. Open the PDF and choose **Print** (Ctrl/Cmd + P).
-2. Pick the printer and the sheet size. For scaled drawings keep **Actual size**.
-3. Parch hands the job to the system print dialog. Confirm the paper or roll there and make sure any driver option named "fit to page" or "scale" is off.
+1. Open the PDF and choose **Print** (Ctrl/Cmd + P). The dialog shows a preview of every sheet with its size and scale.
+2. Pick the printer and the paper. **Same as document** prints each page on its own size at 100%. For scaled drawings on a different sheet choose **Actual size**; **Fit**, **Shrink oversized pages**, **Custom scale**, **Poster** (tiling) and **Multiple** pages per sheet are there too.
+3. **Print** sends the job straight to the printer with these settings. **Printer properties…** opens the printer's own dialog first; use it on a plotter to choose the roll, and make sure any driver option named "fit to page" or "scale" is off.
 
 Check a new printer once with a drawing that has a scale bar before trusting it for scaled output.
 

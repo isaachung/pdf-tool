@@ -32,6 +32,10 @@ function printJob(job) {
     copies: Math.round(num(job.copies, 1, 999, 1)),
     widthIn: num(job.widthIn, 1, 200, 8.5),
     heightIn: num(job.heightIn, 1, 200, 11),
+    collate: job.collate !== false,
+    color: job.color !== false,
+    duplex: job.duplex === 'long' ? 'longEdge' : job.duplex === 'short' ? 'shortEdge' : 'simplex',
+    dialog: job.dialog !== false, /* straight to the printer only when the window explicitly asks */
   };
 }
 /* Maps a parch://app/... URL to a file inside appDir, or null when it points anywhere else. */

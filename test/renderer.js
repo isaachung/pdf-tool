@@ -141,6 +141,56 @@
     const ed = await F._ed.build(); assert((await text(ed)).includes('ADDEDTEXT') && (await text(ed)).includes('TOPSECRET'), 'editor without redaction should keep everything'); location.hash = ''; await wait(200);
   });
 
+  await test('print layout: fit, actual, shrink, custom, poster, multiple and orientation', async () => {
+    const d = await PDFDocument.create(), f = await d.embedFont(StandardFonts.Helvetica); for (let i = 0; i < 5; i++) d.addPage([612, 792]).drawText('P' + i, { x: 50, y: 700, size: 20, font: f }); d.addPage([2592, 1728]).drawText('WIDE', { x: 50, y: 700, size: 20, font: f });
+    const src = await PDFDocument.load(await d.save()), all = src.getPageIndices(), L = F.paperPt('letter'), plan = o => F.planSheets(src, all, o), near = (a, b) => Math.abs(a - b) < .01;
+    let s = plan({ paper: L, mode: 'fit' }); assert(s.length === 6 && near(s[0].places[0].s, 1) && s[5].W === 792 && s[5].H === 612 && near(s[5].places[0].s, 792 / 2592), 'fit');
+    s = plan({ paper: L, mode: 'actual' }); assert(s.every(x => x.places[0].s === 1), 'actual size must be 100%');
+    s = plan({ paper: F.paperPt('archD'), mode: 'shrink' }); assert(s[0].places[0].s === 1 && near(s[5].places[0].s, 1), 'shrink must never enlarge');
+    s = plan({ paper: L, mode: 'shrink' }); assert(s[5].places[0].s < 1, 'shrink must reduce an oversized page');
+    s = plan({ paper: L, mode: 'custom', scale: 50 }); assert(near(s[0].places[0].s, .5) && near(s[0].places[0].x, 153), 'custom scale');
+    s = plan({ paper: L, mode: 'fit', margin: 36 }); assert(near(s[0].places[0].s, 540 / 612), 'margins');
+    s = plan({ paper: L, mode: 'fit', orient: 'landscape' }); assert(s[0].W === 792 && near(s[0].places[0].s, 612 / 792), 'forced landscape');
+    s = plan({ paper: null, mode: 'fit' }); assert(s[5].W === 2592 && s[0].W === 612, 'same as document');
+    s = F.planSheets(src, [5], { paper: L, mode: 'tile' }); assert(s.length === 12, 'poster made ' + s.length + ' sheets');
+    s = F.planSheets(src, [0, 1, 2, 3, 4], { paper: L, mode: 'multi', nup: 2 }); assert(s.length === 3 && s[0].places.length === 2 && s[2].places.length === 1 && s[0].W === 792, 'two per sheet');
+    s = F.planSheets(src, [0, 1, 2, 3, 4], { paper: L, mode: 'multi', nup: 4 }); assert(s.length === 2 && s[0].places.length === 4 && s[0].W === 612, 'four per sheet');
+    for (const sh of s) for (const p of sh.places) assert(p.x >= -.01 && p.y >= -.01 && p.x + 612 * p.s <= sh.W + .01 && p.y + 792 * p.s <= sh.H + .01, 'a page falls off the sheet');
+    const out = await (await F.drawSheets(src, s)).save(), t = await text(out); assert((await PDFDocument.load(out)).getPageCount() === 2 && ['P0', 'P1', 'P2', 'P3', 'P4'].every(w => t.includes(w)), 'drawn sheets lost pages');
+  });
+
+  await test('print dialog: shows a preview and follows the page and layout controls', async () => {
+    const d = await PDFDocument.create(), f = await d.embedFont(StandardFonts.Helvetica); for (let i = 0; i < 7; i++) d.addPage([612, 792]).drawText('Page ' + (i + 1), { x: 50, y: 700, size: 30, font: f });
+    await F.printDialog({ name: 'seven.pdf', type: 'application/pdf', bytes: await d.save() }, 3);
+    const pd = F._pd, el = pd.el, shown = async sel => { for (let i = 0; i < 60 && !el.querySelector(sel); i++) await wait(100); return el.querySelector(sel); }; await shown('.pd-view canvas'); assert(el.isConnected && el.querySelector('.pd-view canvas'), 'no preview was drawn'); assert(pd.sheets.length === 7, 'expected 7 sheets');
+    assert(/Scale: 100%/.test(el.textContent) && /8\.5 × 11 in/.test(el.textContent), 'scale or sheet size is not shown');
+    pd.o.range = 'current'; pd.sync(); assert(pd.sheets.length === 1 && pd.sheets[0].places[0].i === 2, 'current page');
+    pd.o.range = 'pages'; pd.o.pages = '2-6'; pd.o.subset = 'even'; pd.o.reverse = true; pd.sync(); assert(pd.sheets.map(s => s.places[0].i).join() === '5,3,1', 'range, even and reverse gave ' + pd.sheets.map(s => s.places[0].i));
+    pd.o.pages = '99'; pd.sync(); assert(!pd.sheets.length && el.querySelector('.err').style.display !== 'none', 'a bad range was not reported');
+    pd.o.range = 'all'; pd.o.subset = 'all'; pd.o.reverse = false; pd.o.tab = 'multi'; pd.o.nup = 4; pd.o.gray = true; pd.sync(); await wait(300); await shown('.pd-view canvas[style*=grayscale]');
+    assert(pd.sheets.length === 2, 'multiple pages per sheet'); assert(el.querySelector('.pd-view canvas').style.filter.includes('grayscale'), 'grayscale preview');
+    el.remove();
+  });
+
+  await test('editor text: fonts, bold, italic, underline, and a click re-opens text for editing', async () => {
+    const f = await makeDoc(); F.carry = [f]; location.hash = 'edit'; await wait(1200);
+    const ed = F._ed; ed.objs.push({ id: 501, page: 0, type: 'text', x: 60, y: 300, text: 'STYLEDTEXT', size: 24, color: '#111111', font: 'serif', bold: true, italic: true, underline: true }, { id: 502, page: 0, type: 'text', x: 60, y: 360, text: 'MONOTEXT', size: 12, color: '#111111', font: 'mono' }, { id: 503, page: 0, type: 'text', x: 60, y: 400, text: 'OLDSTYLE', size: 12, color: '#111111' });
+    ed.remount(); const el = document.querySelector('.obj[data-id="501"]'), cs = getComputedStyle(el);
+    assert(/Times/.test(cs.fontFamily) && +cs.fontWeight >= 700 && cs.fontStyle === 'italic' && /underline/.test(cs.textDecorationLine), 'styles are not shown on the page');
+    const raw = new TextDecoder('latin1').decode(await (await PDFDocument.load(await ed.build())).save({ useObjectStreams: false }));
+    assert(raw.includes('Times-BoldItalic') && /\/Courier\b/.test(raw) && /\/Helvetica\b/.test(raw), 'fonts were not written to the PDF');
+    const t = await text(await ed.build()); assert(['STYLEDTEXT', 'MONOTEXT', 'OLDSTYLE', 'TOPSECRET'].every(w => t.includes(w)), 'text missing from the saved file');
+    /* click (no drag) puts the box back into typing mode; clicking away commits; a second click works again */
+    const click = (target, x, y) => { for (const type of ['pointerdown', 'pointerup']) target.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0, pointerId: 1 })); };
+    for (let round = 0; round < 2; round++) {
+      const e2 = document.querySelector('.obj[data-id="502"]'), b = e2.getBoundingClientRect(); click(e2, b.left + 4, b.top + 4); await wait(60);
+      assert(e2.isContentEditable, 'click did not open the text for editing (round ' + round + ')');
+      e2.textContent = 'EDITED' + round; e2.blur(); if (e2.isContentEditable) e2.dispatchEvent(new FocusEvent('blur')); /* a hidden test window sends no focus events */ await wait(60); assert(!e2.isContentEditable && ed.objs.find(o => o.id === 502).text === 'EDITED' + round, 'edit was not kept');
+    }
+    ed.select(502); ed.setTx('bold', true); ed.setTx('font', 'serif'); const o2 = ed.objs.find(o => o.id === 502); assert(o2.bold && o2.font === 'serif' && /Times/.test(document.querySelector('.obj[data-id="502"]').style.fontFamily), 'toolbar did not restyle the selected text');
+    assert((await text(await ed.build())).includes('EDITED1'), 'edited text not saved'); location.hash = ''; await wait(200);
+  });
+
   await test('nothing is kept in browser storage', async () => { assert(localStorage.length === 0 && sessionStorage.length === 0, 'storage is in use'); assert(!document.cookie, 'cookies are set'); });
 
   return results;

@@ -181,15 +181,28 @@ F.views.edit = (v, t, files) => withFile(v, t, files, async ([file]) => {
   const pdf = await F.openJs(file);
   const base = (await pdf.getPage(1)).getViewport({ scale: 1 });
   let objs = [], sel = null, tl = t.mode === 'redact' ? 'redact' : 'select', color = '#111111', sizeIx = 1, pending = null, undo = [], seq = 1;
-  const SZ = { text: [11, 14, 20, 30], draw: [1.2, 2.2, 4, 7] };
+  const SZ = { draw: [1.2, 2.2, 4, 7] }, TSIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48, 72];
+  /* The three font families every PDF reader has built in, so added text needs no embedded font file. */
+  const FONTS = { sans: ['Arial', 'Helvetica,Arial,sans-serif', ['Helvetica', 'HelveticaBold', 'HelveticaOblique', 'HelveticaBoldOblique']],
+    serif: ['Times New Roman', '"Times New Roman",Times,serif', ['TimesRoman', 'TimesRomanBold', 'TimesRomanItalic', 'TimesRomanBoldItalic']],
+    mono: ['Courier New', '"Courier New",Courier,monospace', ['Courier', 'CourierBold', 'CourierOblique', 'CourierBoldOblique']] };
+  const tx = { font: 'sans', size: 14, bold: false, italic: false, underline: false };
+  const fam = o => FONTS[o.font] || FONTS.sans, cur = () => objs.find(x => x.id === sel && x.type === 'text');
+  const dress = (el, o) => { el.style.fontFamily = fam(o)[1]; el.style.fontSize = o.size * scale + 'px'; el.style.color = o.color; el.style.fontWeight = o.bold ? '700' : '400'; el.style.fontStyle = o.italic ? 'italic' : 'normal'; el.style.textDecoration = o.underline ? 'underline' : 'none'; };
+  /* Applies a text setting to the selected text box (also while it is being typed in) and to the next box added. */
+  const setTx = (k, v) => { tx[k] = v; const o = cur(); if (o) { const el = stage.querySelector(`.obj[data-id="${o.id}"]`); if (!(el && el.isContentEditable)) snap(); o[k] = v; el && dress(el, o); } showTx(); };
+  const fontSel = h('select', { id: 'ed-font', class: 'edsel', 'aria-label': 'Font', onchange: e => setTx('font', e.target.value) }, Object.keys(FONTS).map(k => h('option', { value: k, style: 'font-family:' + FONTS[k][1] }, FONTS[k][0])));
+  const tsizeSel = h('select', { id: 'ed-tsize', class: 'edsel', 'aria-label': 'Text size', onchange: e => setTx('size', +e.target.value) }, TSIZES.map(z => h('option', { value: z }, z + ' pt')));
+  const fmt = {}, fmtBtn = (k, label, ch, st) => fmt[k] = h('button', { class: 'btn icon ghost fmt', type: 'button', title: label, 'aria-label': label, 'aria-pressed': 'false', style: st, onpointerdown: e => e.preventDefault(), onclick: () => setTx(k, !tx[k]) }, ch);
+  const showTx = () => { fontSel.value = tx.font; if (!TSIZES.includes(tx.size)) { let op = [...tsizeSel.options].find(x => +x.value === tx.size); if (!op) tsizeSel.append(h('option', { value: tx.size }, tx.size + ' pt')); } tsizeSel.value = tx.size; for (const k in fmt) { fmt[k].classList.toggle('on', !!tx[k]); fmt[k].setAttribute('aria-pressed', String(!!tx[k])); } };
   const stage = h('div', { class: 'stage' });
   const TL = [['select', 'cursor', 'Select and move'], ['text', 'type', 'Add text'], ['draw', 'pen', 'Draw'], ['highlight', 'hl', 'Highlight'], ['rect', 'square', 'Rectangle'], ['whiteout', 'erase', 'Whiteout (covers content, does not remove it)'], ['redact', 'redact', 'Redact'], ['image', 'image', 'Add image'], ['sign', 'sign', 'Signature']];
   const tbs = {}, sws = [];
-  const setTool = k => { tl = k; for (const n in tbs) tbs[n].classList.toggle('on', n === k); stage.querySelectorAll('.overlay').forEach(o => o.classList.toggle('tool-on', k !== 'select')); if (k !== 'select') select(null); };
+  const setTool = k => { tl = k; for (const n in tbs) tbs[n].classList.toggle('on', n === k); stage.querySelectorAll('.overlay').forEach(o => { o.classList.toggle('tool-on', k !== 'select'); o.classList.toggle('tool-text', k === 'text'); }); if (k !== 'select') select(null); };
   const snap = () => { undo.push(JSON.stringify(objs)); if (undo.length > 60) undo.shift(); };
   const doUndo = () => { if (!undo.length) return; objs = JSON.parse(undo.pop()); sel = null; remount(); };
   const placeImage = img => { pending = img; setTool('image'); toast('Click the page where it should go.'); };
-  const bar = h('div', { class: 'bar2' }, btn('back', 'All tools', () => go('')), h('span', { class: 'title' }, file.name), h('span', { class: 'sep' }),
+  const bar = h('div', { class: 'bar2 edbar' }, btn('back', 'All tools', () => go('')), h('span', { class: 'title' }, file.name), h('span', { class: 'sep' }),
     TL.map(([k, ic, label]) => tbs[k] = btn(ic, label, async () => {
       if (k === 'sign') return signatureModal(placeImage);
       if (k === 'image') { const [f] = await pick({ accept: IMG }); if (!f) return; const bm = await createImageBitmap(new Blob([f.bytes], { type: f.type })); const c = document.createElement('canvas'); c.width = bm.width; c.height = bm.height; c.getContext('2d').drawImage(bm, 0, 0); return placeImage({ url: c.toDataURL(/jpe?g/i.test(f.type) ? 'image/jpeg' : 'image/png', .92), w: c.width, h: c.height }); }
@@ -197,20 +210,22 @@ F.views.edit = (v, t, files) => withFile(v, t, files, async ([file]) => {
     })),
     h('span', { class: 'sep' }),
     ['#111111', '#1d4ed8', '#d93a3f', '#1f8a5b'].map(c => { const b = h('button', { class: 'sw' + (c === color ? ' on' : ''), type: 'button', style: 'background:' + c, 'aria-label': 'Color ' + c, onclick: () => setColor(c) }); b._c = c; sws.push(b); return b; }),
-    h('select', { id: 'ed-size', 'aria-label': 'Size', style: 'border:1px solid var(--line);background:var(--surface);border-radius:6px;padding:4px 6px;margin-left:6px', onchange: e => { sizeIx = +e.target.value; const o = objs.find(x => x.id === sel); if (o && (o.type === 'text' || o.type === 'path')) { snap(); o.type === 'text' ? o.size = SZ.text[sizeIx] : o.width = SZ.draw[sizeIx]; remount(); } } }, ['Small', 'Medium', 'Large', 'Huge'].map((l, i) => { const op = h('option', { value: i }, l); if (i === 1) op.selected = true; return op; })),
+    h('span', { class: 'sep' }), fontSel, tsizeSel, fmtBtn('bold', 'Bold', 'B', 'font-weight:700'), fmtBtn('italic', 'Italic', 'I', 'font-style:italic;font-family:Georgia,serif'), fmtBtn('underline', 'Underline', 'U', 'text-decoration:underline'),
+    h('span', { class: 'sep' }),
+    h('select', { id: 'ed-size', class: 'edsel', 'aria-label': 'Pen thickness', title: 'Pen thickness', onchange: e => { sizeIx = +e.target.value; const o = objs.find(x => x.id === sel); if (o && o.type === 'path') { snap(); o.width = SZ.draw[sizeIx]; remount(); } } }, ['Thin', 'Medium', 'Thick', 'Marker'].map((l, i) => { const op = h('option', { value: i }, l); if (i === 1) op.selected = true; return op; })),
     h('span', { class: 'sep' }), btn('undo', 'Undo', doUndo), btn('trash', 'Delete selected', () => del()),
     h('span', { class: 'grow' }), t.mode === 'redact' && h('span', { class: 'lbl' }, 'Redacted pages are flattened so hidden text is gone for good.'),
     h('button', { class: 'btn sm primary', type: 'button', onclick: save }, icon('dl'), 'Save PDF'));
   v.textContent = ''; v.append(h('div', { class: 'ws' }, bar, h('div', { class: 'ws-body' }, stage)));
   const scale = Math.min(1.5, Math.max(.4, (stage.clientWidth - 48) / base.width));
-  function setColor(c) { color = c; sws.forEach(b => b.classList.toggle('on', b._c === c)); const o = objs.find(x => x.id === sel); if (o && ['text', 'path', 'rect'].includes(o.type)) { snap(); o.color = c; remount(); } }
+  function setColor(c) { color = c; sws.forEach(b => b.classList.toggle('on', b._c === c)); const o = objs.find(x => x.id === sel); if (o && ['text', 'path', 'rect'].includes(o.type)) { const el = stage.querySelector(`.obj[data-id="${o.id}"]`); if (el && el.isContentEditable) { o.color = c; dress(el, o); } else { snap(); o.color = c; remount(); } } }
   function del() { if (sel == null) return; snap(); objs = objs.filter(o => o.id !== sel); sel = null; remount(); }
-  function select(id) { sel = id; stage.querySelectorAll('.obj').forEach(e => e.classList.toggle('sel', +e.dataset.id === id)); }
+  function select(id) { sel = id; stage.querySelectorAll('.obj').forEach(e => e.classList.toggle('sel', +e.dataset.id === id)); const o = cur(); if (o) { Object.assign(tx, { font: FONTS[o.font] ? o.font : 'sans', size: o.size, bold: !!o.bold, italic: !!o.italic, underline: !!o.underline }); showTx(); } }
   const FILL = { highlight: 'rgba(255,212,0,.42)', whiteout: '#fff', redact: '#000' };
   function mount(o) {
     const it = stack.items[o.page], el = h('div', { class: 'obj' + (o.id === sel ? ' sel' : ''), 'data-id': o.id });
     el.style.left = o.x * scale + 'px'; el.style.top = o.y * scale + 'px';
-    if (o.type === 'text') { el.classList.add('text'); el.textContent = o.text; el.style.fontSize = o.size * scale + 'px'; el.style.color = o.color; }
+    if (o.type === 'text') { el.classList.add('text'); el.textContent = o.text; el.title = 'Click to edit, drag to move'; dress(el, o); }
     else {
       el.style.width = o.w * scale + 'px'; el.style.height = o.h * scale + 'px';
       if (o.type === 'image') el.append(h('img', { src: o.url, alt: '', draggable: 'false' }));
@@ -221,14 +236,23 @@ F.views.edit = (v, t, files) => withFile(v, t, files, async ([file]) => {
     it.ov.append(el); return el;
   }
   function remount() { stage.querySelectorAll('.obj').forEach(e => e.remove()); objs.forEach(mount); }
-  function editText(o, el) {
-    el.contentEditable = 'true'; el.focus(); const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
-    el.addEventListener('blur', () => { el.contentEditable = 'false'; o.text = el.innerText.replace(/\n$/, ''); if (!o.text.trim()) { objs = objs.filter(x => x !== o); el.remove(); if (sel === o.id) sel = null; } }, { once: true });
+  /* Puts a text box into typing mode. at: { x, y } screen point to place the cursor, or nothing to select all the text. */
+  function editText(o, el, at) {
+    if (el.isContentEditable) return;
+    const before = JSON.stringify(objs), was = o.text;
+    el.contentEditable = 'true'; el.focus(); const s = getSelection(); let r = at && document.caretRangeFromPoint ? document.caretRangeFromPoint(at.x, at.y) : null;
+    if (!r || !el.contains(r.startContainer)) { r = document.createRange(); r.selectNodeContents(el); if (at) r.collapse(false); }
+    s.removeAllRanges(); s.addRange(r);
+    el.addEventListener('blur', () => {
+      el.contentEditable = 'false'; o.text = el.innerText.replace(/\n$/, '');
+      if (!o.text.trim()) { objs = objs.filter(x => x !== o); el.remove(); if (sel === o.id) sel = null; }
+      else { el.textContent = o.text; if (o.text !== was && !o.fresh) { undo.push(before); if (undo.length > 60) undo.shift(); } }
+      delete o.fresh;
+    }, { once: true });
   }
   function decorate(it) {
     const ov = it.ov = h('div', { class: 'overlay' + (tl !== 'select' ? ' tool-on' : '') }); it.div.append(ov);
     const P = e => { const b = ov.getBoundingClientRect(); return [(e.clientX - b.left) / scale, (e.clientY - b.top) / scale]; };
-    ov.addEventListener('dblclick', e => { const el = e.target.closest('.obj.text'); if (!el) return; const o = objs.find(x => x.id === +el.dataset.id); o && editText(o, el); });
     ov.addEventListener('pointerdown', e => {
       if (e.button) return; const oel = e.target.closest('.obj');
       if (oel && oel.isContentEditable) return;
@@ -236,12 +260,16 @@ F.views.edit = (v, t, files) => withFile(v, t, files, async ([file]) => {
       if (tl === 'select') {
         if (!oel) return select(null);
         const o = objs.find(q => q.id === +oel.dataset.id); select(o.id); e.preventDefault(); let snapped = false;
-        const rs = e.target.classList.contains('hd'), s0 = { ...o }, ar = o.w / o.h;
-        move = ev => { const [mx, my] = P(ev); if (!snapped) { snap(); snapped = true; }
+        const rs = e.target.classList.contains('hd'), s0 = { ...o }, ar = o.w / o.h, cx = e.clientX, cy = e.clientY;
+        /* A click on a text box edits it; only a real drag moves it. */
+        if (o.type === 'text') up = () => { if (!snapped) editText(o, oel, { x: cx, y: cy }); };
+        move = ev => { const [mx, my] = P(ev); if (!snapped) { if (Math.hypot(ev.clientX - cx, ev.clientY - cy) < 4) return; snap(); snapped = true; }
           if (rs) { o.w = Math.max(8, s0.w + mx - x); o.h = o.type === 'image' ? o.w / ar : Math.max(8, s0.h + my - y); oel.style.width = o.w * scale + 'px'; oel.style.height = o.h * scale + 'px'; }
           else { o.x = s0.x + mx - x; o.y = s0.y + my - y; oel.style.left = o.x * scale + 'px'; oel.style.top = o.y * scale + 'px'; } };
       } else if (tl === 'text') {
-        e.preventDefault(); snap(); const o = { id: seq++, page: it.n - 1, type: 'text', x, y: y - SZ.text[sizeIx] * .6, text: 'Text', size: SZ.text[sizeIx], color };
+        e.preventDefault();
+        if (oel && oel.classList.contains('text')) { const o = objs.find(q => q.id === +oel.dataset.id), pt = { x: e.clientX, y: e.clientY }; setTool('select'); select(o.id); setTimeout(() => editText(o, oel, pt)); return; }
+        snap(); const o = { id: seq++, page: it.n - 1, type: 'text', x, y: y - tx.size * .6, text: 'Text', size: tx.size, color, font: tx.font, bold: tx.bold, italic: tx.italic, underline: tx.underline, fresh: true };
         objs.push(o); setTool('select'); select(o.id); const el = mount(o); setTimeout(() => editText(o, el)); return;
       } else if (tl === 'image') {
         if (!pending) return; snap(); const w = Math.min(180, it.vp.width / scale * .4), hh = w * pending.h / pending.w;
@@ -258,17 +286,17 @@ F.views.edit = (v, t, files) => withFile(v, t, files, async ([file]) => {
         move = ev => { const [mx, my] = P(ev); r = { x: Math.min(x, mx), y: Math.min(y, my), w: Math.abs(mx - x), h: Math.abs(my - y) }; g.style.cssText += `;left:${r.x * scale}px;top:${r.y * scale}px;width:${r.w * scale}px;height:${r.h * scale}px`; };
         up = () => { g.remove(); if (!r || r.w < 3 || r.h < 3) return; snap(); const o = { id: seq++, page: it.n - 1, type: 'rect', kind: tl, ...r, color }; objs.push(o); mount(o); };
       }
-      e.preventDefault(); ov.setPointerCapture(e.pointerId);
+      e.preventDefault(); try { ov.setPointerCapture(e.pointerId); } catch (x) {}
       const end = () => { ov.removeEventListener('pointermove', move); ov.removeEventListener('pointerup', end); ov.removeEventListener('pointercancel', end); up && up(); };
       ov.addEventListener('pointermove', move); ov.addEventListener('pointerup', end); ov.addEventListener('pointercancel', end);
     });
   }
   const stack = await buildStack(stage, pdf, { scale, decorate });
-  setTool(tl);
+  setTool(tl); showTx();
   if (t.mode === 'sign') signatureModal(placeImage);
   const onKey = e => {
     const ed = document.activeElement && (document.activeElement.isContentEditable || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName));
-    if (ed) { if (e.key === 'Escape') document.activeElement.blur(); return; }
+    if (ed) { if (e.key === 'Escape') document.activeElement.blur(); const k = (e.ctrlKey || e.metaKey) && document.activeElement.isContentEditable && { b: 'bold', i: 'italic', u: 'underline' }[e.key.toLowerCase()]; if (k) { e.preventDefault(); setTx(k, !tx[k]); } return; }
     if ((e.key === 'Delete' || e.key === 'Backspace') && sel != null) { e.preventDefault(); del(); }
     if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); doUndo(); }
     if (e.key === 'Escape') setTool('select');
@@ -291,10 +319,13 @@ F.views.edit = (v, t, files) => withFile(v, t, files, async ([file]) => {
         doc.addPage([w, hh]).drawImage(img, { x: 0, y: 0, width: w, height: hh });
       }
     }
-    const font = await doc.embedFont(StandardFonts.Helvetica), pages = doc.getPages(), imgs = {};
+    const pages = doc.getPages(), imgs = {}, fonts = {};
+    const fontFor = async o => { const name = fam(o)[2][(o.bold ? 1 : 0) + (o.italic ? 2 : 0)]; return fonts[name] || (fonts[name] = await doc.embedFont(StandardFonts[name])); };
     for (const o of objs) {
       const p = pages[o.page], g = geom(p);
-      if (o.type === 'text') o.text.split('\n').forEach((line, i) => { const q = g.pt(o.x, o.y + o.size * .95 + i * o.size * 1.2); p.drawText(line, { x: q.x, y: q.y, size: o.size, font, color: hexRgb(o.color), rotate: degrees(g.R) }); });
+      if (o.type === 'text') { const font = await fontFor(o); o.text.split('\n').forEach((line, i) => {
+        const by = o.y + o.size * .95 + i * o.size * 1.2, q = g.pt(o.x, by); p.drawText(line, { x: q.x, y: q.y, size: o.size, font, color: hexRgb(o.color), rotate: degrees(g.R) });
+        if (o.underline && line.trim()) { const uy = by + o.size * .11; p.drawLine({ start: g.pt(o.x, uy), end: g.pt(o.x + font.widthOfTextAtSize(line, o.size), uy), thickness: Math.max(.5, o.size / 16), color: hexRgb(o.color) }); } }); }
       else if (o.type === 'path') { for (let i = 1; i < o.pts.length; i++) p.drawLine({ start: g.pt(o.x + o.pts[i - 1][0], o.y + o.pts[i - 1][1]), end: g.pt(o.x + o.pts[i][0], o.y + o.pts[i][1]), thickness: o.width, color: hexRgb(o.color), lineCap: PDFLib.LineCapStyle.Round }); }
       else if (o.type === 'image') { const im = imgs[o.url] || (imgs[o.url] = /^data:image\/jpeg/.test(o.url) ? await doc.embedJpg(dataBytes(o.url)) : await doc.embedPng(dataBytes(o.url))); const q = g.pt(o.x, o.y + o.h); p.drawImage(im, { x: q.x, y: q.y, width: o.w, height: o.h, rotate: degrees(g.R) }); }
       else if (o.kind !== 'redact') { const q = g.pt(o.x, o.y + o.h), b = { x: q.x, y: q.y, width: o.w, height: o.h, rotate: degrees(g.R) };
@@ -311,7 +342,7 @@ F.views.edit = (v, t, files) => withFile(v, t, files, async ([file]) => {
     try { await saveFile(`${stem(file.name)}-${t.mode === 'sign' ? 'signed' : t.mode === 'redact' ? 'redacted' : 'edited'}.pdf`, new Blob([await build()], { type: 'application/pdf' })); }
     catch (e) { console.error(e); toast(e instanceof UserError ? e.message : /WinAnsi|encode/i.test(e.message) ? 'Text boxes support Latin characters only.' : 'Could not save: ' + e.message); }
   }
-  F._ed = { get objs() { return objs; }, save, build };
+  F._ed = { get objs() { return objs; }, save, build, remount, setTx, select };
   return () => { document.removeEventListener('keydown', onKey); stack.destroy(); pdf.destroy(); };
 });
 
@@ -408,41 +439,103 @@ F.ocr = async ({ files: [f], progress }) => {
 };
 
 /* ================= Print (desktop app) ================= */
-F.printDialog = async file => {
+F.printDialog = async (file, current) => {
   if (!F.desk) return toast('Printing is available in the Parch desktop app.');
   let doc, printers;
   try { doc = await loadDoc(file); printers = await F.desk.printers(); } catch (e) { return toast(e instanceof UserError ? e.message : 'Could not prepare this file for printing.'); }
-  if (!printers.length) return toast('No printers are installed on this computer.');
-  const g0 = geom(doc.getPage(0)), n = doc.getPageCount(), sel = 'border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:8px 10px;width:100%';
-  const o = { printer: (printers.find(p => p.isDefault) || printers[0]).name, paper: 'doc', mode: 'actual', pages: '', copies: 1 };
-  const body = h('div', { style: 'display:flex;flex-direction:column;gap:14px' }), err = h('div', { class: 'err', style: 'display:none' });
-  const drawBody = () => {
-    body.textContent = '';
-    const field = (label, id, ctl, hint) => h('div', { class: 'field' }, h('label', { for: id }, label), ctl, hint && h('span', { class: 'hint' }, hint));
-    const opt = (v, l, cur) => { const e = h('option', { value: v }, l); if (v === cur) e.selected = true; return e; };
-    const HINT = { fit: 'Scales each page to fill the sheet. Drawings will not be to scale.', actual: 'Prints at 100%. Use this for scaled drawings. Anything beyond the sheet is cut off.', tile: 'Prints at 100% across as many sheets as each page needs.' };
-    body.append(
-      field('Printer', 'pr-printer', h('select', { id: 'pr-printer', style: sel, onchange: e => { o.printer = e.target.value; } }, printers.map(p => opt(p.name, p.displayName || p.name, o.printer)))),
-      field('Sheet size', 'pr-paper', h('select', { id: 'pr-paper', style: sel, onchange: e => { o.paper = e.target.value; drawBody(); } }, opt('doc', `Same as document · ${F.sizeLabel(g0.W, g0.H)}`, o.paper), F.paperOpts().map(([v, l]) => opt(v, l, o.paper))), 'Load this size in the printer, or pick the matching roll in the next step.'),
-      o.paper !== 'doc' && h('div', { class: 'field' }, h('span', { class: 'lab' }, 'Scaling'), h('div', { class: 'seg' }, [['fit', 'Fit to sheet'], ['actual', 'Actual size'], ['tile', 'Tile']].map(([v, l]) => h('button', { type: 'button', class: o.mode === v ? 'on' : '', onclick: () => { o.mode = v; drawBody(); } }, l))), h('span', { class: 'hint' }, HINT[o.mode])),
-      h('div', { style: 'display:grid;grid-template-columns:1fr 110px;gap:12px' },
-        field(`Pages (of ${n})`, 'pr-pages', h('input', { type: 'text', id: 'pr-pages', value: o.pages, placeholder: 'All', oninput: e => { o.pages = e.target.value; } })),
-        field('Copies', 'pr-copies', h('input', { type: 'number', id: 'pr-copies', min: 1, value: o.copies, oninput: e => { o.copies = Math.max(1, +e.target.value || 1); } }))),
-      err);
+  const n = doc.getPageCount(), g0 = geom(doc.getPage(0)), rd = $('#rd-page');
+  current = Math.min(n, Math.max(1, +current || (rd && +rd.value) || 1));
+  const o = { printer: (printers.find(p => p.isDefault) || printers[0] || {}).name || '', copies: 1, collate: true, gray: false, range: 'all', pages: '', subset: 'all', reverse: false,
+    paper: 'doc', tab: 'size', mode: 'fit', scale: 100, nup: 2, margin: 0, orient: 'auto', duplex: false, flip: 'long' };
+  let sheets = [], at = 0, token = 0, timer = 0, busy = false;
+  const uid = 'pd' + Date.now().toString(36);
+  const opt = (v, l, cur) => { const e = h('option', { value: v }, l); if (String(v) === String(cur)) e.selected = true; return e; };
+  const check = (key, label, extra) => { const i = h('input', { type: 'checkbox', onchange: e => { o[key] = e.target.checked; sync(); } }); i.checked = o[key]; return h('label', extra || {}, i, label); };
+  const radio = (key, v, label, kid) => { const i = h('input', { type: 'radio', name: uid + key, value: v, onchange: () => { o[key] = v; sync(); } }); i.checked = o[key] === v; return h('label', {}, i, label, kid || null); };
+  const sec = (title, ...kids) => h('div', { class: 'pd-sec' }, title && h('b', {}, title), ...kids);
+  const row = (...kids) => h('div', { class: 'pd-row' }, ...kids);
+  const pagesIn = h('input', { type: 'text', 'aria-label': 'Pages to print', placeholder: `1-${n}`, style: 'width:120px', oninput: e => { o.pages = e.target.value; o.range = 'pages'; body.querySelector(`input[name=${uid}range][value=pages]`).checked = true; sync(true); } });
+  const scaleIn = h('input', { type: 'number', 'aria-label': 'Custom scale percent', min: 1, max: 1000, value: 100, style: 'width:76px', oninput: e => { o.scale = +e.target.value || 100; o.mode = 'custom'; body.querySelector(`input[name=${uid}mode][value=custom]`).checked = true; sync(true); } });
+  const tabs = h('div', { class: 'seg' }, [['size', 'Size'], ['poster', 'Poster'], ['multi', 'Multiple']].map(([v, l]) => { const b = h('button', { type: 'button', onclick: () => { o.tab = v; sync(); } }, l); b._v = v; return b; }));
+  const sizeBox = h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+    row(radio('mode', 'fit', 'Fit'), radio('mode', 'actual', 'Actual size')),
+    row(radio('mode', 'shrink', 'Shrink oversized pages'), radio('mode', 'custom', 'Custom scale', h('span', { style: 'display:inline-flex;align-items:center;gap:5px;margin-left:4px' }, scaleIn, '%'))));
+  const posterBox = h('div', { class: 'pd-hint' }), multiBox = row(h('label', {}, 'Pages per sheet', h('select', { onchange: e => { o.nup = +e.target.value; sync(); } }, Object.keys(F.NUP).map(k => opt(k, k, o.nup)))));
+  const marginRow = row(h('label', {}, 'Margins', h('select', { onchange: e => { o.margin = +e.target.value; sync(); } }, [[0, 'None'], [9, '⅛ in'], [18, '¼ in'], [36, '½ in']].map(([v, l]) => opt(v, l, o.margin)))));
+  const flipSel = h('select', { 'aria-label': 'Flip', onchange: e => { o.flip = e.target.value; } }, opt('long', 'Flip on long edge', o.flip), opt('short', 'Flip on short edge', o.flip));
+  const collate = check('collate', 'Collate');
+  const scaleLbl = h('div', { class: 'pd-meta' }), sizeLbl = h('div', { class: 'pd-meta mono' }), view = h('div', { class: 'pd-view' }), count = h('div', { class: 'pd-meta' });
+  const slider = h('input', { type: 'range', min: 1, max: 1, value: 1, 'aria-label': 'Sheet', style: 'flex:1;accent-color:var(--ink)', oninput: e => { at = +e.target.value - 1; draw(); } });
+  const step = d => { at = Math.min(sheets.length - 1, Math.max(0, at + d)); draw(); };
+  const err = h('div', { class: 'err', style: 'display:none' });
+  const body = h('div', { class: 'pd' },
+    h('div', { class: 'pd-l' },
+      sec(null,
+        row(h('label', { style: 'flex:1;min-width:0' }, 'Printer', h('select', { style: 'flex:1;min-width:0', onchange: e => { o.printer = e.target.value; } }, printers.length ? printers.map(p => opt(p.name, p.displayName || p.name, o.printer)) : opt('', 'No printers found', ''))),
+          h('label', {}, 'Copies', h('input', { type: 'number', min: 1, max: 999, value: 1, style: 'width:70px', oninput: e => { o.copies = Math.min(999, Math.max(1, Math.round(+e.target.value) || 1)); sync(true); } }))),
+        row(collate, check('gray', 'Print in grayscale (black and white)'))),
+      sec('Pages to print',
+        row(radio('range', 'all', 'All'), radio('range', 'current', `Current (page ${current})`), radio('range', 'pages', 'Pages', pagesIn)),
+        row(h('select', { 'aria-label': 'Odd or even pages', onchange: e => { o.subset = e.target.value; sync(); } }, opt('all', 'All pages in range', o.subset), opt('odd', 'Odd pages only', o.subset), opt('even', 'Even pages only', o.subset)), check('reverse', 'Reverse order'))),
+      sec('Page sizing and handling',
+        row(h('label', { style: 'flex:1;min-width:0' }, 'Paper', h('select', { style: 'flex:1;min-width:0', onchange: e => { o.paper = e.target.value; sync(); } }, opt('doc', `Same as document · ${F.sizeLabel(g0.W, g0.H)}`, o.paper), F.paperOpts().map(([v, l]) => opt(v, l, o.paper))))),
+        tabs, sizeBox, posterBox, multiBox, marginRow),
+      sec('Orientation and sides', row(radio('orient', 'auto', 'Auto'), radio('orient', 'portrait', 'Portrait'), radio('orient', 'landscape', 'Landscape')), row(check('duplex', 'Print on both sides of paper'), flipSel))),
+    h('div', { class: 'pd-r' }, scaleLbl, sizeLbl, view,
+      h('div', { style: 'display:flex;gap:10px;align-items:center;width:100%' }, h('button', { class: 'btn sm', type: 'button', 'aria-label': 'Previous sheet', onclick: () => step(-1) }, '‹'), slider, h('button', { class: 'btn sm', type: 'button', 'aria-label': 'Next sheet', onclick: () => step(1) }, '›')), count));
+  const mode = () => (o.tab === 'poster' ? 'tile' : o.tab === 'multi' ? 'multi' : o.mode);
+  const layout = () => ({ paper: o.paper === 'doc' ? null : F.paperPt(o.paper), mode: mode(), scale: o.scale, nup: o.nup, margin: o.tab === 'poster' || (o.tab === 'size' && (o.mode === 'actual' || o.mode === 'custom')) ? 0 : o.margin, orient: o.orient });
+  const pick2 = () => {
+    let idx = o.range === 'current' ? [current - 1] : o.range === 'pages' ? F.flat(F.parseRanges(o.pages, n)) : doc.getPageIndices();
+    if (o.subset !== 'all') idx = idx.filter(i => (i % 2 === 0) === (o.subset === 'odd'));
+    if (o.reverse) idx = idx.slice().reverse();
+    if (!idx.length) throw new UserError('No pages match that selection.');
+    return idx;
   };
-  drawBody();
-  const go2 = async () => {
-    err.style.display = 'none';
+  /* Renders exactly what will be sent to the printer for one sheet, by laying out that sheet alone. */
+  async function draw() {
+    const my = ++token; slider.max = Math.max(1, sheets.length); slider.value = at + 1;
+    const sh = sheets[at];
+    if (!sh) { view.textContent = ''; scaleLbl.textContent = ''; sizeLbl.textContent = ''; count.textContent = ''; return; }
+    const pct = sh.places.length ? Math.round(sh.places[0].s * 100) : 100, papers = o.duplex ? Math.ceil(sheets.length / 2) : sheets.length, tot = papers * o.copies;
+    scaleLbl.textContent = `Scale: ${pct}%`; sizeLbl.textContent = F.sizeLabel(sh.W, sh.H);
+    count.textContent = `${o.duplex ? 'Side' : 'Sheet'} ${at + 1} of ${sheets.length} · ${tot} sheet${tot === 1 ? '' : 's'} of paper`;
     try {
-      const idx = o.pages.trim() ? F.flat(F.parseRanges(o.pages, n)) : doc.getPageIndices();
-      const out = await F.layoutPages(doc, idx, { paper: o.paper === 'doc' ? null : F.paperPt(o.paper), mode: o.paper === 'doc' ? 'actual' : o.mode });
-      const g = geom(out.getPage(0)), bytes = await out.save();
-      m.remove(); toast('Sending to the print dialog');
-      const r = await F.desk.print({ bytes, name: file.name, deviceName: o.printer, copies: o.copies, widthIn: g.W / 72, heightIn: g.H / 72 });
+      const one = await (await F.drawSheets(doc, [sh])).save(); if (my !== token) return;
+      const js = await F.openJs({ name: 'preview', bytes: one }), k = Math.min(350 / sh.W, 400 / sh.H) * Math.min(2, window.devicePixelRatio || 1);
+      const c = await renderPage(js, 1, k); js.destroy(); if (my !== token) return;
+      c.style.width = Math.round(c.width / Math.min(2, window.devicePixelRatio || 1)) + 'px'; c.style.filter = o.gray ? 'grayscale(1)' : ''; c.className = 'pd-sheet';
+      view.textContent = ''; view.append(c);
+    } catch (e) { if (my === token) { view.textContent = ''; view.append(h('span', { class: 'pd-hint' }, 'No preview for this sheet.')); } }
+  }
+  function sync(typing) {
+    for (const b of tabs.children) b.classList.toggle('on', b._v === o.tab);
+    sizeBox.style.display = o.tab === 'size' ? '' : 'none'; posterBox.style.display = o.tab === 'poster' ? '' : 'none'; multiBox.style.display = o.tab === 'multi' ? '' : 'none';
+    marginRow.style.display = layout().margin || (o.tab !== 'poster' && !(o.tab === 'size' && (o.mode === 'actual' || o.mode === 'custom'))) ? '' : 'none';
+    flipSel.style.display = o.duplex ? '' : 'none'; collate.style.display = o.copies > 1 ? '' : 'none';
+    err.style.display = 'none';
+    try { sheets = F.planSheets(doc, pick2(), layout()); }
+    catch (e) { sheets = []; if (!(typing && o.range === 'pages' && !o.pages.trim())) { err.textContent = e instanceof UserError ? e.message : 'Could not lay out these pages.'; err.style.display = ''; } }
+    posterBox.textContent = `Prints at 100% across as many sheets as each page needs: ${sheets.length} sheet${sheets.length === 1 ? '' : 's'} at this paper size.`;
+    at = Math.min(at, Math.max(0, sheets.length - 1));
+    printBtn.disabled = sysBtn.disabled = !sheets.length || busy; if (!printers.length) printBtn.disabled = true;
+    clearTimeout(timer); timer = setTimeout(draw, typing ? 250 : 0);
+  }
+  const send = async dialog => {
+    if (busy || !sheets.length) return; busy = true; printBtn.disabled = sysBtn.disabled = true; err.style.display = 'none';
+    try {
+      const out = await F.drawSheets(doc, sheets), bytes = await out.save(), sh = sheets[0];
+      m.remove(); toast(dialog ? 'Opening the system print dialog' : 'Sending to ' + ((printers.find(p => p.name === o.printer) || {}).displayName || 'the printer'));
+      const r = await F.desk.print({ bytes, name: file.name, deviceName: o.printer, copies: o.copies, collate: o.collate, color: !o.gray, duplex: o.duplex ? o.flip : 'none', widthIn: sh.W / 72, heightIn: sh.H / 72, dialog });
       if (!r.ok && r.reason && !/cancel/i.test(r.reason)) toast('The printer reported a problem: ' + r.reason);
-    } catch (e) { err.textContent = e instanceof UserError ? e.message : 'Could not print: ' + e.message; err.style.display = ''; }
+    } catch (e) { busy = false; err.textContent = e instanceof UserError ? e.message : 'Could not print: ' + e.message; err.style.display = ''; sync(); }
   };
-  const m = modal('Print ' + file.name, body, [h('button', { class: 'btn', type: 'button', onclick: () => m.remove() }, 'Cancel'), h('button', { class: 'btn primary', type: 'button', onclick: go2 }, 'Continue to print')]);
+  const printBtn = h('button', { class: 'btn primary', type: 'button', onclick: () => send(false) }, 'Print');
+  const sysBtn = h('button', { class: 'btn', type: 'button', title: 'Opens the printer’s own dialog with these settings, for trays, rolls and other driver options', onclick: () => send(true) }, 'Printer properties…');
+  const m = modal('Print', h('div', { style: 'display:flex;flex-direction:column;gap:12px;min-height:0' }, body, err), [h('button', { class: 'btn', type: 'button', onclick: () => m.remove() }, 'Cancel'), sysBtn, printBtn]);
+  m.querySelector('.box').classList.add('wide'); m.querySelector('h3').textContent = 'Print · ' + file.name;
+  F._pd = { o, sync, get sheets() { return sheets; }, el: m };
+  sync();
 };
 if (F.desk) {
   const open = fs => { fs = (fs || []).map(f => ({ name: f.name, type: 'application/pdf', bytes: new Uint8Array(f.bytes) })); if (!fs.length) return; F.carry = fs.slice(0, 1); go('read'); };

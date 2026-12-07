@@ -184,21 +184,62 @@ function sizeLabel(wPt, hPt) {
   const a = Math.min(wPt, hPt), b = Math.max(wPt, hPt), m = PAPERS.find(p => Math.abs(p[2] * 72 - a) < 3 && Math.abs(p[3] * 72 - b) < 3), r = n => +(n / 72).toFixed(2);
   return `${r(wPt)} × ${r(hPt)} in` + (m ? ` · ${m[1]}` : '');
 }
-/* Re-lay pages onto a paper size. mode: fit | actual | tile. paper: [w, h] in points, or null to keep each page's own size. */
-async function layoutPages(src, idx, { paper, mode }) {
-  const out = await PDFDocument.create();
+/* Print and resize layout. planSheets works out, for every output sheet, which source pages go where; drawSheets draws them.
+   o: { paper: [w, h] in points or null to keep each page's own size, mode: fit | actual | shrink | custom | tile | multi,
+        scale: percent for custom, orient: auto | portrait | landscape, nup: pages per sheet for multi, margin: points }.
+   A place is { i: source page, x, y: bottom-left of the page as seen on the sheet, s: scale }. */
+const NUP = { 2: [1, 2], 4: [2, 2], 6: [2, 3], 9: [3, 3], 16: [4, 4] };
+function planSheets(src, idx, o) {
+  const mode = o.mode || 'actual', orient = o.orient || 'auto', m = Math.max(0, +o.margin || 0), sheets = [];
+  const dims = i => { const g = geom(src.getPage(i)); if (!(g.W > 0 && g.H > 0 && g.W <= 2e5 && g.H <= 2e5)) throw new UserError(`Page ${i + 1} has an unusable size.`); return g; };
+  const turn = (W, H, land) => ((W > H) !== land && W !== H ? [H, W] : [W, H]);
+  if (mode === 'multi') {
+    if (!idx.length) return sheets;
+    const n = NUP[o.nup] ? +o.nup : 2, g0 = dims(idx[0]), [pw, ph] = o.paper || [g0.W, g0.H], gap = 9;
+    const lay = land => { const [W, H] = turn(pw, ph, land); let [c, r] = NUP[n]; if (W > H) [c, r] = [r, c]; const cw = (W - 2 * m - gap * (c - 1)) / c, ch = (H - 2 * m - gap * (r - 1)) / r; return { W, H, c, r, cw, ch, s: Math.min(cw / g0.W, ch / g0.H) }; };
+    const P = lay(false), L = lay(true), G = orient === 'portrait' ? P : orient === 'landscape' ? L : (L.s > P.s ? L : P);
+    if (!(G.cw > 4 && G.ch > 4)) throw new UserError('The margins leave no room on this sheet.');
+    for (let k = 0; k < idx.length; k += n) {
+      const sh = { W: G.W, H: G.H, places: [] };
+      idx.slice(k, k + n).forEach((i, j) => { const g = dims(i), s = Math.min(G.cw / g.W, G.ch / g.H), col = j % G.c, row = Math.floor(j / G.c);
+        sh.places.push({ i, s, x: m + col * (G.cw + gap) + (G.cw - g.W * s) / 2, y: G.H - m - (row + 1) * G.ch - row * gap + (G.ch - g.H * s) / 2 }); });
+      sheets.push(sh);
+    }
+    return sheets;
+  }
   for (const i of idx) {
-    const p = src.getPage(i), g = geom(p), b = p.getCropBox();
-    let [W, H] = paper || [g.W, g.H]; if ((g.W > g.H) !== (W > H)) [W, H] = [H, W];
-    if (!p.node.Contents()) { out.addPage([W, H]); continue; } /* blank page */
-    let emb; try { emb = await out.embedPage(p, { left: b.x, bottom: b.y, right: b.x + b.width, top: b.y + b.height }); } catch (e) { out.addPage([W, H]); continue; }
-    const put = (pg, X0, Y0, s) => { const w = b.width * s, hh = b.height * s, o = g.R === 0 ? [X0, Y0] : g.R === 90 ? [X0, Y0 + w] : g.R === 180 ? [X0 + w, Y0 + hh] : [X0 + hh, Y0]; pg.drawPage(emb, { x: o[0], y: o[1], xScale: s, yScale: s, rotate: degrees(-g.R) }); };
-    if (!(g.W > 0 && g.H > 0 && g.W <= 2e5 && g.H <= 2e5)) throw new UserError(`Page ${i + 1} has an unusable size.`);
-    if (mode === 'tile') { const cols = Math.ceil(g.W / W - .01), rows = Math.ceil(g.H / H - .01); if (cols * rows > MAX_TILES) throw new UserError(`Page ${i + 1} would need ${cols * rows} sheets at this size. Choose a larger sheet, or Fit to sheet.`); for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) put(out.addPage([W, H]), -c * W, H + r * H - g.H, 1); }
-    else { const s = mode === 'fit' ? Math.min(W / g.W, H / g.H) : 1; put(out.addPage([W, H]), (W - g.W * s) / 2, (H - g.H * s) / 2, s); }
+    const g = dims(i); let [W, H] = o.paper || [g.W, g.H];
+    [W, H] = turn(W, H, orient === 'auto' ? g.W > g.H : orient === 'landscape');
+    if (mode === 'tile') {
+      const cols = Math.ceil(g.W / W - .01), rows = Math.ceil(g.H / H - .01);
+      if (cols * rows > MAX_TILES) throw new UserError(`Page ${i + 1} would need ${cols * rows} sheets at this size. Choose a larger sheet, or Fit.`);
+      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) sheets.push({ W, H, places: [{ i, s: 1, x: -c * W, y: H + r * H - g.H }] });
+      continue;
+    }
+    const aw = W - 2 * m, ah = H - 2 * m; if (!(aw > 4 && ah > 4)) throw new UserError('The margins leave no room on this sheet.');
+    const fit = Math.min(aw / g.W, ah / g.H), pct = Math.min(1000, Math.max(1, +o.scale || 100)) / 100;
+    const s = mode === 'fit' ? fit : mode === 'shrink' ? Math.min(1, fit) : mode === 'custom' ? pct : 1;
+    sheets.push({ W, H, places: [{ i, s, x: (W - g.W * s) / 2, y: (H - g.H * s) / 2 }] });
+  }
+  return sheets;
+}
+async function drawSheets(src, sheets) {
+  const out = await PDFDocument.create(), cache = new Map();
+  for (const sh of sheets) {
+    const pg = out.addPage([sh.W, sh.H]);
+    for (const pl of sh.places) {
+      const p = src.getPage(pl.i), g = geom(p), b = p.getCropBox();
+      if (!p.node.Contents()) continue; /* blank page */
+      let emb = cache.get(pl.i);
+      if (emb === undefined) { try { emb = await out.embedPage(p, { left: b.x, bottom: b.y, right: b.x + b.width, top: b.y + b.height }); } catch (e) { emb = null; } cache.set(pl.i, emb); }
+      if (!emb) continue;
+      const s = pl.s, w = b.width * s, hh = b.height * s, at = g.R === 0 ? [pl.x, pl.y] : g.R === 90 ? [pl.x, pl.y + w] : g.R === 180 ? [pl.x + w, pl.y + hh] : [pl.x + hh, pl.y];
+      pg.drawPage(emb, { x: at[0], y: at[1], xScale: s, yScale: s, rotate: degrees(-g.R) });
+    }
   }
   return out;
 }
+const layoutPages = (src, idx, o) => drawSheets(src, planSheets(src, idx, o));
 /* store-only zip */
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 function crc32(u) { let c = 0xFFFFFFFF; for (let i = 0; i < u.length; i++) c = CRC[(c ^ u[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
@@ -769,4 +810,4 @@ function toolPage(v, t, initial) {
   if (files.length && t.dynamic) add([]); else draw();
 }
 
-Object.assign(F, { MAX_PIXELS, desk, PAPERS, paperOpts, paperPt, sizeLabel, layoutPages, parseRanges, flat, $, h, icon, toast, fmtSize, stem, tick, isPdf, isImg, hexRgb, pick, saveFile, loadDoc, openJs, renderPage, canvasBlob, blobBytes, geom, go, route, zip, UserError, embedImage, PDF, IMG });
+Object.assign(F, { MAX_PIXELS, desk, PAPERS, paperOpts, paperPt, sizeLabel, layoutPages, planSheets, drawSheets, NUP, parseRanges, flat, $, h, icon, toast, fmtSize, stem, tick, isPdf, isImg, hexRgb, pick, saveFile, loadDoc, openJs, renderPage, canvasBlob, blobBytes, geom, go, route, zip, UserError, embedImage, PDF, IMG });

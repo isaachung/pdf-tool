@@ -121,7 +121,7 @@ handle('save', async file => {
   fs.writeFileSync(r.filePath, data); return r.filePath;
 });
 handle('printers', async () => (await win.webContents.getPrintersAsync()).map(p => ({ name: p.name, displayName: p.displayName, isDefault: p.isDefault })));
-/* Prints a prepared PDF (pages already laid out at the sheet size) through the system print dialog.
+/* Prints a prepared PDF (pages already laid out at the sheet size), either straight to the chosen printer or through the system print dialog.
    The PDF is loaded in a hidden window so Chromium sends the original vector pages to the driver.
    The temporary copy lives in a private folder and is removed as soon as the job is handed over. */
 const printDirs = new Set();
@@ -141,7 +141,7 @@ handle('print', async raw => {
     await new Promise(r => setTimeout(r, 1500));
     const landscape = job.widthIn > job.heightIn, w = Math.min(job.widthIn, job.heightIn), h = Math.max(job.widthIn, job.heightIn);
     return await new Promise(resolve => pw.webContents.print({
-      silent: false, deviceName: job.deviceName, copies: job.copies, landscape, printBackground: true, scaleFactor: 100,
+      silent: !job.dialog, deviceName: job.deviceName, copies: job.copies, collate: job.collate, color: job.color, duplexMode: job.duplex, landscape, printBackground: true, scaleFactor: 100,
       margins: { marginType: 'none' }, pageSize: { width: Math.round(w * 25400), height: Math.round(h * 25400) },
     }, (ok, reason) => { done(); resolve({ ok, reason }); }));
   } catch (e) { done(); return { ok: false, reason: 'The print window could not open this file.' }; }
