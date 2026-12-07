@@ -1,0 +1,28 @@
+{
+  "name": "pdf-tool",
+  "productName": "Folio",
+  "version": "1.0.0",
+  "description": "Folio: a private PDF toolkit and reader that works offline and prints to any sheet size.",
+  "author": "Folio",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --publish never",
+    "release": "electron-builder --publish always"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.folio.pdftool",
+    "productName": "Folio",
+    "files": ["main.js", "preload.js", "app/**/*"],
+    "fileAssociations": [{ "ext": "pdf", "name": "PDF Document", "role": "Editor", "mimeType": "application/pdf" }],
+    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }] },
+    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true },
+    "mac": { "target": [{ "target": "dmg", "arch": ["arm64", "x64"] }], "category": "public.app-category.productivity", "identity": "-" },
+    "publish": [{ "provider": "github", "releaseType": "release" }]
+  }
+}
